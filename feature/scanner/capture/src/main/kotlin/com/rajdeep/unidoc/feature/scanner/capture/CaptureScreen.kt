@@ -19,6 +19,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -39,6 +41,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -68,9 +71,11 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -123,12 +128,38 @@ fun CaptureScreen(
                 .clip(RoundedCornerShape(28.dp))
         ) {
             preview()
+            // Tap to focus there; pinch to zoom (small receipts / ID cards without getting too close
+            // for the lens to focus).
+            Box(
+                Modifier
+                    .matchParentSize()
+                    .pointerInput(Unit) {
+                        detectTapGestures { p -> onAction(CaptureAction.TapFocus(p.x / size.width, p.y / size.height)) }
+                    }
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, _, zoom, _ -> if (zoom != 1f) onAction(CaptureAction.ZoomBy(zoom)) }
+                    }
+            )
             if (state.gridVisible) GridOverlay()
-            state.quad?.let { DetectionOverlay(it, state.stability, locked = state.hint == CaptureHint.CAPTURING) }
+            state.quad?.let {
+                DetectionOverlay(it, state.stability, locked = state.hint == CaptureHint.CAPTURING || state.hint == CaptureHint.READY)
+            }
+            state.focusPoint?.let { FocusRing(it, state.focusTick) }
             if (state.mode != ScanMode.QR) {
-                HintPill(state.hint, Modifier.align(Alignment.TopCenter).padding(top = 16.dp))
+                HintPill(
+                    state.hint,
+                    onClick = if (state.hint == CaptureHint.TOO_DARK && state.hasFlashUnit) {
+                        { onAction(CaptureAction.TorchOn) }
+                    } else {
+                        null
+                    },
+                    modifier = Modifier.align(Alignment.TopCenter).padding(top = 16.dp)
+                )
             } else {
                 QrFrame()
+            }
+            if (state.maxZoom > 1.05f) {
+                ZoomChip(state.zoom, { onAction(CaptureAction.ResetZoom) }, Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp))
             }
             CaptureFlash(state.capturing)
         }
@@ -150,15 +181,23 @@ private fun CaptureTopBar(state: CaptureUiState, onAction: (CaptureAction) -> Un
             onAction(CaptureAction.Close)
         }, style = IconButtonStyle.OnDark)
         Spacer(Modifier.weight(1f))
-        val flashIcon = when (state.flash) {
-            FlashMode.OFF -> Icons.Rounded.FlashOff
-            FlashMode.AUTO -> Icons.Rounded.FlashAuto
-            FlashMode.ON -> Icons.Rounded.FlashOn
-            FlashMode.TORCH -> Icons.Rounded.FlashlightOn
+        if (state.hasFlashUnit) {
+            val flashIcon = when (state.flash) {
+                FlashMode.OFF -> Icons.Rounded.FlashOff
+                FlashMode.AUTO -> Icons.Rounded.FlashAuto
+                FlashMode.ON -> Icons.Rounded.FlashOn
+                FlashMode.TORCH -> Icons.Rounded.FlashlightOn
+            }
+            val flashLabel = when (state.flash) {
+                FlashMode.OFF -> "Flash off"
+                FlashMode.AUTO -> "Flash auto"
+                FlashMode.ON -> "Flash on"
+                FlashMode.TORCH -> "Torch on"
+            }
+            IconButtonSurface(flashIcon, flashLabel, {
+                onAction(CaptureAction.CycleFlash)
+            }, style = IconButtonStyle.OnDark)
         }
-        IconButtonSurface(flashIcon, "Flash ${state.flash.name.lowercase()}", {
-            onAction(CaptureAction.CycleFlash)
-        }, style = IconButtonStyle.OnDark)
         IconButtonSurface(
             if (state.gridVisible) Icons.Rounded.Grid3x3 else Icons.Rounded.GridOff,
             if (state.gridVisible) "Hide grid" else "Show grid",
@@ -189,10 +228,11 @@ private fun TogglePill(label: String, on: Boolean, onClick: () -> Unit) {
                     Modifier.background(Color.White.copy(alpha = 0.14f))
                 }
             )
-            .clickable(role = Role.Switch) {
+            .toggleable(value = on, role = Role.Switch) {
                 haptics.tick()
                 onClick()
             }
+            .semantics { stateDescription = if (on) "On" else "Off" }
             .padding(horizontal = 12.dp),
         contentAlignment = Alignment.Center
     ) {
@@ -201,14 +241,17 @@ private fun TogglePill(label: String, on: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun HintPill(hint: CaptureHint, modifier: Modifier) {
+private fun HintPill(hint: CaptureHint, onClick: (() -> Unit)?, modifier: Modifier) {
     val text = when (hint) {
         CaptureHint.SEARCHING -> "Looking for a document…"
         CaptureHint.MOVE_CLOSER -> "Move closer"
+        CaptureHint.FIT_PAGE -> "Move back — fit the whole page"
         CaptureHint.HOLD_STEADY -> "Hold steady"
         CaptureHint.CAPTURING -> "Capturing"
-        CaptureHint.TOO_DARK -> "Too dark — turn on flash"
+        CaptureHint.READY -> "Ready — tap to capture"
+        CaptureHint.TOO_DARK -> if (onClick != null) "Too dark — tap for light" else "Too dark — add more light"
         CaptureHint.FLIP_CARD -> "Now flip the card"
+        CaptureHint.NEXT_PAGE -> "Got it — next page"
     }
     AnimatedContent(
         targetState = text,
@@ -226,9 +269,48 @@ private fun HintPill(hint: CaptureHint, modifier: Modifier) {
             textAlign = TextAlign.Center,
             modifier = Modifier
                 .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.55f))
+                .background(if (onClick != null) Color(0xCC2952E3) else Color.Black.copy(alpha = 0.55f))
+                .then(if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick) else Modifier)
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         )
+    }
+}
+
+/** Focus ring where the user tapped: shrinks in, then fades. */
+@Composable
+private fun BoxScope.FocusRing(point: Offset, tick: Int) {
+    val scale = remember { androidx.compose.animation.core.Animatable(1.4f) }
+    val alpha = remember { androidx.compose.animation.core.Animatable(0f) }
+    LaunchedEffect(tick) {
+        alpha.snapTo(1f)
+        scale.snapTo(1.4f)
+        scale.animateTo(1f, tween(220, easing = UnidocMotion.EmphasizedDecelerate))
+        kotlinx.coroutines.delay(700)
+        alpha.animateTo(0f, tween(300))
+    }
+    Canvas(Modifier.matchParentSize()) {
+        if (alpha.value <= 0f) return@Canvas
+        val c = Offset(point.x * size.width, point.y * size.height)
+        drawCircle(Color.White.copy(alpha = alpha.value), radius = 34.dp.toPx() * scale.value, center = c, style = Stroke(2.dp.toPx()))
+        drawCircle(Color.White.copy(alpha = alpha.value * 0.9f), radius = 3.dp.toPx(), center = c)
+    }
+}
+
+/** Current zoom; tap to toggle 1× / 2×. */
+@Composable
+private fun ZoomChip(zoom: Float, onClick: () -> Unit, modifier: Modifier) {
+    val label = if (zoom < 1.05f) "1×" else "%.1f×".format(zoom).replace(".0×", "×")
+    Box(
+        modifier
+            .size(44.dp)
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.5f))
+            .border(1.dp, Color.White.copy(alpha = if (zoom > 1.05f) 0.9f else 0.35f), CircleShape)
+            .clickable(role = Role.Button, onClick = onClick)
+            .semantics { contentDescription = "Zoom $label, tap to change" },
+        contentAlignment = Alignment.Center
+    ) {
+        Text(label, style = MaterialTheme.typography.labelMedium, color = if (zoom > 1.05f) Color(0xFFFFD54F) else Color.White)
     }
 }
 
@@ -341,7 +423,7 @@ private fun BoxScope.CaptureFlash(capturing: Boolean) {
 @Composable
 fun BoxScope.ViewfinderPlaceholder() {
     Canvas(Modifier.matchParentSize()) {
-        drawRect(Brush.verticalGradient(listOf(Color(0xFF2A2F24), Color(0xFF151912))))
+        drawRect(Brush.verticalGradient(listOf(Color(0xFF1E2433), Color(0xFF0B0F18))))
         drawCircle(
             Brush.radialGradient(
                 listOf(Color(0x33FFF3D6), Color.Transparent),
@@ -376,7 +458,7 @@ private fun CaptureBottomControls(state: CaptureUiState, onAction: (CaptureActio
             Box(Modifier.width(88.dp), contentAlignment = Alignment.CenterStart) {
                 AnimatedContent(state.pageCount > 0, label = "captureTray") { hasPages ->
                     if (hasPages) {
-                        PageStack(state.pageCount) { onAction(CaptureAction.Done) }
+                        PageStack(state.pageCount, state.lastThumbnail) { onAction(CaptureAction.Done) }
                     } else {
                         IconButtonSurface(Icons.Rounded.PhotoLibrary, "Import from gallery", {
                             onAction(CaptureAction.OpenGallery)
@@ -479,21 +561,36 @@ private fun ShutterButton(stability: Float, auto: Boolean, capturing: Boolean, o
                     scaleY = innerScale
                 }
                 .clip(CircleShape)
-                .background(Brush.linearGradient(listOf(Color.White, Color(0xFFE7EDD8))))
+                .background(Brush.linearGradient(listOf(Color.White, Color(0xFFE1E8FF))))
         )
     }
 }
 
 @Composable
-private fun PageStack(count: Int, onClick: () -> Unit) {
+private fun PageStack(count: Int, thumbnail: String?, onClick: () -> Unit) {
     val colors = UnidocTheme.colors
     Box(
         Modifier.clickable(role = Role.Button, onClick = onClick).semantics {
             contentDescription =
-                "$count pages captured, review"
+                "$count ${if (count == 1) "page" else "pages"} captured, review"
         }
     ) {
-        DocumentThumbnail(pageCount = count, seed = count.toLong(), modifier = Modifier.width(46.dp))
+        if (thumbnail != null) {
+            // The real last page (appears once it has been processed).
+            coil3.compose.AsyncImage(
+                model = java.io.File(thumbnail),
+                contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                modifier = Modifier
+                    .size(width = 46.dp, height = 60.dp)
+                    .shadow(6.dp, RoundedCornerShape(6.dp))
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White)
+                    .border(1.dp, Color.White.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+            )
+        } else {
+            DocumentThumbnail(pageCount = count, seed = count.toLong(), modifier = Modifier.width(46.dp))
+        }
         Box(
             Modifier
                 .align(Alignment.TopEnd)

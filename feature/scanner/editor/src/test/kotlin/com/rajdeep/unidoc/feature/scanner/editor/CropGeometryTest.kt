@@ -55,4 +55,15 @@ class CropGeometryTest {
         assertTrue(!CropGeometry.isUsable(twisted, 10f))
         assertNotNull(CropGeometry.move(twisted, 0, Offset(520f, 90f), w, h))
     }
+
+    @Test
+    fun handleSlidesToTheLimitInsteadOfFreezing() {
+        // Right side dragged far past the left side: it stops just short of collapsing,
+        // not wherever the previous event left it.
+        val out = CropGeometry.moveToward(rect, rect, 5, Offset(0f, 400f), w, h)
+        val right = (out[1].x + out[2].x) / 2f
+        val left = (out[0].x + out[3].x) / 2f
+        assertTrue("right side should end near the minimum width, was ${right - left}", right - left < minOf(w, h) * 0.06f)
+        assertTrue(CropGeometry.isUsable(out, minOf(w, h) * 0.04f))
+    }
 }

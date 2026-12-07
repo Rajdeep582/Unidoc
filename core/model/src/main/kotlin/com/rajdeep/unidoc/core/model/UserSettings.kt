@@ -12,6 +12,13 @@ data class UserSettings(
     val hapticsEnabled: Boolean = true,
     val defaultQuality: QualityPreset = QualityPreset.BALANCED,
     val autoCapture: Boolean = true,
+    /** Last flash setting on the camera screen (off by default: flash glare can't be undone). */
+    val captureFlash: FlashMode = FlashMode.OFF,
+    /** Last single/batch choice on the camera screen. */
+    val batchCapture: Boolean = false,
+    /** Library sort and layout, kept between launches. */
+    val librarySort: SortOrder = SortOrder.RECENT,
+    val libraryLayout: LibraryLayout = LibraryLayout.GRID,
     val ocrLanguages: Set<OcrLanguage> = setOf(OcrLanguage.ENGLISH),
     val cloudEnabled: Boolean = false,
     val cloudServerUrl: String = DEFAULT_CLOUD_URL,

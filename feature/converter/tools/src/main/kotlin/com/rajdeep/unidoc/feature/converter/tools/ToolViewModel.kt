@@ -61,6 +61,10 @@ class ToolViewModel @Inject constructor(
             }
         }
         refreshPdfInfo()
+        // Files handed over by "Continue with…" or by another app sharing to Unidoc.
+        com.rajdeep.unidoc.core.common.handoff.FileHandoff.takeForTool(tool.name)?.let { uris ->
+            onAction(ToolAction.FilesPicked(uris.map(android.net.Uri::parse)))
+        }
         // Re-attach to a job that kept running while this screen was gone.
         savedState.get<String>(KEY_JOB)?.let { id -> if (!attach(id)) savedState.remove<String>(KEY_JOB) }
     }
@@ -68,15 +72,27 @@ class ToolViewModel @Inject constructor(
     fun onAction(action: ToolAction) {
         when (action) {
             is ToolAction.FilesPicked -> viewModelScope.launch {
+                // Keep read access across a process restart (the picked list is restored then).
+                action.uris.forEach(::keepAccess)
                 val picked = withContext(io) { action.uris.map(fileInfo::read) }
-                updateAndSave { s ->
-                    val merged = (s.files + picked).distinctBy { it.uri }.take(tool.maxFiles)
-                    s.copy(files = merged)
+                val all = (_uiState.value.files + picked).distinctBy { it.uri }
+                if (all.size > tool.maxFiles) {
+                    _messages.send(
+                        if (tool.maxFiles ==
+                            1
+                        ) {
+                            "This tool takes one file — kept the first"
+                        } else {
+                            "This tool takes up to ${tool.maxFiles} files — kept the first ${tool.maxFiles}"
+                        }
+                    )
                 }
+                updateAndSave { s -> s.copy(files = all.take(tool.maxFiles)) }
                 refreshPdfInfo()
             }
             is ToolAction.RemoveFile -> {
                 updateAndSave { s -> s.copy(files = s.files.filterNot { it.uri == action.uri }) }
+                releaseAccess(action.uri)
                 refreshPdfInfo()
             }
             is ToolAction.OptionsChanged -> updateAndSave { s -> s.copy(options = s.options + action.values) }
@@ -100,6 +116,7 @@ class ToolViewModel @Inject constructor(
             }
             ToolAction.Reset -> {
                 savedState.remove<String>(KEY_JOB)
+                _uiState.value.files.forEach { releaseAccess(it.uri) }
                 updateAndSave { ToolUiState(tool) }
             }
             ToolAction.BackToInput -> {
@@ -108,6 +125,21 @@ class ToolViewModel @Inject constructor(
             }
             is ToolAction.SaveTo -> save(action.target, action.isFolder)
         }
+    }
+
+    private fun keepAccess(uri: Uri) {
+        runCatching { context.contentResolver.takePersistableUriPermission(uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+    }
+
+    private fun releaseAccess(uri: String) {
+        runCatching {
+            context.contentResolver.releasePersistableUriPermission(Uri.parse(uri), android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    /** Leaving the tool for good: give back the long-lived read grants (inputs were copied for any running job). */
+    override fun onCleared() {
+        _uiState.value.files.forEach { releaseAccess(it.uri) }
     }
 
     private fun run() {

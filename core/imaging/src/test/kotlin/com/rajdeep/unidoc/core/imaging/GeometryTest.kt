@@ -26,18 +26,45 @@ class GeometryTest {
 
     @Test
     fun stabilityRequiresSteadySharpFrames() {
-        val t = StabilityTracker(requiredFrames = 3, tolerance = 0.02, minSharpness = 10.0)
+        val t = StabilityTracker(holdMillis = 300, minFrames = 3, tolerance = 0.02, minSharpness = 5.0)
         val q = Quad(Pt(0.2, 0.2), Pt(0.8, 0.2), Pt(0.8, 0.8), Pt(0.2, 0.8))
-        assertEquals(0f, t.update(q, 100.0))
-        t.update(q, 100.0)
-        t.update(q, 100.0)
-        assertFalse(t.isReady)
-        t.update(q, 100.0)
+        var now = 0L
+        fun feed(quad: Quad?, sharp: Double = 100.0, dt: Long = 100, brightness: Double = 128.0): Float {
+            now += dt
+            return t.update(quad, sharp, brightness, now)
+        }
+        assertEquals(0f, feed(q))
+        feed(q)
+        assertFalse("needs the hold time", t.isReady)
+        feed(q)
+        feed(q)
         assertTrue(t.isReady)
+        // Moving resets.
         val moved = q.scaled(1.1)
-        assertEquals(0f, t.update(moved, 100.0))
-        t.update(moved, 1.0)
+        assertEquals(0f, feed(moved))
+        // A slow drift (small per frame, large overall) never counts as steady.
+        var drift = moved
+        repeat(10) {
+            drift = Quad(
+                Pt(drift.tl.x + 0.006, drift.tl.y),
+                Pt(drift.tr.x + 0.006, drift.tr.y),
+                Pt(drift.br.x + 0.006, drift.br.y),
+                Pt(drift.bl.x + 0.006, drift.bl.y)
+            )
+            feed(drift)
+        }
+        assertFalse("drift must not complete", t.isReady)
+        // Mid-focus-sweep frames (much softer than the sharpest seen) hold it just short of ready.
+        t.reset()
+        feed(q, 100.0)
+        repeat(6) { feed(q, 40.0) }
         assertFalse("blurry frames must not complete", t.isReady)
-        assertEquals(0f, t.update(null, 100.0))
+        feed(q, 95.0)
+        assertTrue("sharp again completes", t.isReady)
+        // A blank page (low absolute sharpness, but steady) still completes.
+        t.reset()
+        repeat(5) { feed(q, 9.0) }
+        assertTrue("low-texture pages must still auto-capture", t.isReady)
+        assertEquals(0f, feed(null))
     }
 }

@@ -41,24 +41,24 @@ val UnidocMark: ImageVector by lazy {
             strokeLineJoin = StrokeJoin.Round
         )
         addPath(pathData = addPathNodes(UnidocMarkPaths.PAGE), fill = SolidColor(Color.White))
-        addPath(pathData = addPathNodes(UnidocMarkPaths.FOLD), fill = SolidColor(Color(0xFFD0DAB4)))
+        addPath(pathData = addPathNodes(UnidocMarkPaths.FOLD), fill = SolidColor(Color(0xFFBFD3FF)))
         addPath(
             pathData = addPathNodes(UnidocMarkPaths.BEAM),
             stroke = Brush.horizontalGradient(
-                0f to Color(0x00E7EDD8),
-                0.2f to Color(0xFFE7EDD8),
-                0.8f to Color(0xFFE7EDD8),
-                1f to Color(0x00E7EDD8),
+                0f to Color(0x005FE3FF),
+                0.2f to Color(0xFF5FE3FF),
+                0.8f to Color(0xFF5FE3FF),
+                1f to Color(0x005FE3FF),
                 startX = 31f,
                 endX = 77f
             ),
-            strokeLineWidth = 2.5f,
+            strokeLineWidth = 3f,
             strokeLineCap = StrokeCap.Round
         )
         addPath(
             pathData = addPathNodes(UnidocMarkPaths.MONOGRAM),
             stroke = Brush.linearGradient(
-                colors = listOf(Color(0xFF4A5B2C), Color(0xFF8A9E5C)),
+                colors = listOf(Color(0xFF1D3BC0), Color(0xFF14C4F0)),
                 start = Offset(47f, 46f),
                 end = Offset(61f, 64f)
             ),

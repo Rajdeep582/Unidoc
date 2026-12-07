@@ -7,7 +7,7 @@ import androidx.compose.ui.graphics.Color
 
 /**
  * Brand colors that stay constant even when Material You dynamic color is enabled,
- * so the Unidoc olive identity never changes.
+ * so the Unidoc cobalt-to-cyan "scan light" identity never changes.
  */
 @Immutable
 data class UnidocColors(
@@ -30,24 +30,24 @@ data class UnidocColors(
 }
 
 internal val LightUnidocColors = UnidocColors(
-    gradientStart = BrandPalette.Olive700,
-    gradientMid = BrandPalette.Olive500,
-    gradientEnd = BrandPalette.Olive400,
+    gradientStart = BrandPalette.Cobalt700,
+    gradientMid = BrandPalette.Cobalt500,
+    gradientEnd = BrandPalette.Cyan,
     onGradient = Color.White,
-    glow = BrandPalette.Olive400.copy(alpha = 0.12f),
-    success = Color(0xFF3E8E5A),
-    warning = Color(0xFFC08A1E),
+    glow = BrandPalette.Cobalt500.copy(alpha = 0.12f),
+    success = Color(0xFF16A06A),
+    warning = Color(0xFFD08A10),
     isDark = false
 )
 
 internal val DarkUnidocColors = UnidocColors(
-    gradientStart = BrandPalette.Olive600,
-    gradientMid = BrandPalette.Olive500,
-    gradientEnd = Color(0xFF9CB06C),
+    gradientStart = BrandPalette.Cobalt600,
+    gradientMid = BrandPalette.Cobalt500,
+    gradientEnd = BrandPalette.CyanBright,
     onGradient = Color.White,
-    glow = BrandPalette.Olive400.copy(alpha = 0.20f),
-    success = Color(0xFF7CC98F),
-    warning = Color(0xFFE2B85A),
+    glow = BrandPalette.Cobalt400.copy(alpha = 0.22f),
+    success = Color(0xFF4ADE9A),
+    warning = Color(0xFFF5C451),
     isDark = true
 )
 

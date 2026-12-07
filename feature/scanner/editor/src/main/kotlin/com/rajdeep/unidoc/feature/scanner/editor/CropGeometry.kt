@@ -71,6 +71,30 @@ object CropGeometry {
         return next.takeIf { isUsable(it, minSide) }
     }
 
+    /**
+     * Like [move], but when [target] is not allowed the handle stops at the last allowed point on
+     * the way there from [current] (it slides up to the limit instead of freezing where the
+     * previous touch event left it).
+     */
+    fun moveToward(start: List<Offset>, current: List<Offset>, handle: Int, target: Offset, w: Float, h: Float): List<Offset> {
+        move(start, handle, target, w, h)?.let { return it }
+        val from = handles(current)[handle]
+        var lo = 0f
+        var hi = 1f
+        var best = current
+        repeat(10) {
+            val t = (lo + hi) / 2f
+            val m = move(start, handle, from + (target - from) * t, w, h)
+            if (m != null) {
+                best = m
+                lo = t
+            } else {
+                hi = t
+            }
+        }
+        return best
+    }
+
     private fun limitAlong(points: List<Offset>, n: Offset, d: Float, w: Float, h: Float): Float {
         var lo = Float.NEGATIVE_INFINITY
         var hi = Float.POSITIVE_INFINITY

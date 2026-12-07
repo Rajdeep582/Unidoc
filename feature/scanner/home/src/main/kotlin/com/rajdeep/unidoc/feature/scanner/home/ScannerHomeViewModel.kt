@@ -20,6 +20,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
@@ -49,7 +50,8 @@ private data class HomeLocal(
 class ScannerHomeViewModel @Inject constructor(
     private val savedState: SavedStateHandle,
     private val library: LibraryRepository,
-    private val exporter: DocumentExporter
+    private val exporter: DocumentExporter,
+    private val settings: com.rajdeep.unidoc.core.datastore.SettingsRepository
 ) : ViewModel() {
 
     private val local = MutableStateFlow(
@@ -60,6 +62,30 @@ class ScannerHomeViewModel @Inject constructor(
     )
     private val _effects = Channel<HomeEffect>(Channel.BUFFERED)
     val effects = _effects.receiveAsFlow()
+
+    init {
+        // Sort and grid/list stay as the user left them, across launches.
+        viewModelScope.launch {
+            val s = settings.settings.first()
+            local.update {
+                it.copy(
+                    sort = s.librarySort,
+                    layout = if (savedState.get<String>(KEY_LAYOUT) !=
+                        null
+                    ) {
+                        it.layout
+                    } else {
+                        s.libraryLayout
+                    }
+                )
+            }
+        }
+    }
+
+    private fun saveView() {
+        val l = local.value
+        viewModelScope.launch { settings.setLibraryView(l.sort, l.layout) }
+    }
 
     private val textMatches = local.map { it.query }.debounce(200).flatMapLatest { library.searchText(it) }
 
@@ -92,11 +118,17 @@ class ScannerHomeViewModel @Inject constructor(
                 savedState[KEY_QUERY] = action.query
                 local.update { it.copy(query = action.query) }
             }
-            is ScannerHomeAction.SortChanged -> local.update { it.copy(sort = action.sort) }
-            ScannerHomeAction.ToggleLayout -> local.update {
-                val next = if (it.layout == LibraryLayout.GRID) LibraryLayout.LIST else LibraryLayout.GRID
-                savedState[KEY_LAYOUT] = next.name
-                it.copy(layout = next)
+            is ScannerHomeAction.SortChanged -> {
+                local.update { it.copy(sort = action.sort) }
+                saveView()
+            }
+            ScannerHomeAction.ToggleLayout -> {
+                local.update {
+                    val next = if (it.layout == LibraryLayout.GRID) LibraryLayout.LIST else LibraryLayout.GRID
+                    savedState[KEY_LAYOUT] = next.name
+                    it.copy(layout = next)
+                }
+                saveView()
             }
             is ScannerHomeAction.FolderSelected -> local.update { it.copy(selectedFolderId = action.folderId) }
             is ScannerHomeAction.ToggleSelection -> local.update {
@@ -121,7 +153,10 @@ class ScannerHomeViewModel @Inject constructor(
         _effects.send(HomeEffect.Open(id))
     }
 
-    fun delete(ids: Set<String>) = work(null) { library.delete(ids) }
+    fun delete(ids: Set<String>) = work(null) {
+        library.delete(ids)
+        _effects.send(HomeEffect.Message("Deleted ${ids.size} ${if (ids.size == 1) "document" else "documents"}"))
+    }
 
     fun move(ids: Set<String>, folderId: Long?) = work(null) {
         library.move(ids, folderId)
@@ -131,9 +166,12 @@ class ScannerHomeViewModel @Inject constructor(
     fun moveToNewFolder(ids: Set<String>, name: String) = work(null) {
         val folder = library.createFolder(name)
         library.move(ids, folder)
+        _effects.send(HomeEffect.Message("Moved ${ids.size} ${if (ids.size == 1) "document" else "documents"} to ${name.trim()}"))
     }
 
     fun renameFolder(id: Long, name: String) = work(null) { library.renameFolder(id, name) }
+
+    fun rename(id: String, title: String) = work(null) { library.rename(id, title) }
 
     fun deleteFolder(id: Long) = work(null) { library.deleteFolder(id) }
 

@@ -8,6 +8,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.navigation.toRoute
 import com.rajdeep.unidoc.core.data.LibraryRepository
+import com.rajdeep.unidoc.core.model.ScanFilter
 import com.rajdeep.unidoc.core.scan.ScanRepository
 import com.rajdeep.unidoc.core.scan.ScanSession
 import com.rajdeep.unidoc.core.scan.SessionPage
@@ -37,9 +38,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -81,6 +85,9 @@ sealed interface ReviewEffect {
     data object Close : ReviewEffect
 }
 
+/** Quarter turns and mirror flips made on image [base] that are still rendering. */
+internal data class PendingTurn(val base: String?, val degrees: Int = 0, val flips: Int = 0)
+
 private data class LocalState(
     val currentPage: Int = 0,
     val tool: EditorTool? = EditorTool.FILTERS,
@@ -94,13 +101,20 @@ private data class LocalState(
     val ocr: OcrSheetState? = null,
     val dialog: ReviewDialog? = null,
     val canUndo: Boolean = false,
-    val canRedo: Boolean = false
+    val canRedo: Boolean = false,
+    /** Real filter previews (filter → file path) for page [previewsFor]. */
+    val previews: Map<com.rajdeep.unidoc.core.model.ScanFilter, String> = emptyMap(),
+    val previewsFor: String? = null,
+    /** Page geometry the previews were made for ([previewGeometry]); stale ones are never overlaid. */
+    val previewsGeometry: Int = 0,
+    /** Pending turns/flips per page, shown at once on the image they were made on. */
+    val pendingTurn: Map<String, PendingTurn> = emptyMap()
 )
 
-@OptIn(FlowPreview::class)
+@OptIn(FlowPreview::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class ReviewViewModel @Inject constructor(
-    savedState: SavedStateHandle,
+    private val savedState: SavedStateHandle,
     @param:ApplicationContext private val context: Context,
     private val repository: ScanRepository,
     private val library: LibraryRepository,
@@ -119,11 +133,40 @@ class ReviewViewModel @Inject constructor(
     private var lastEditState: List<SessionPage>? = null
     private var restoring = false
 
+    /** Edit state behind each page's current image (updated whenever a render lands). */
+    private data class Rendered(
+        val processed: String?,
+        val adjust: Map<Adjustment, Float>,
+        val tilt: Float,
+        val filter: com.rajdeep.unidoc.core.model.ScanFilter
+    )
+
+    private val renderedState = ConcurrentHashMap<String, Rendered>()
+
+    private fun noteRendered(session: ScanSession) {
+        session.pages.forEach { p ->
+            if (!p.isRendering && renderedState[p.id]?.processed != p.processed) {
+                renderedState[p.id] = Rendered(
+                    p.processed,
+                    mapOf(
+                        Adjustment.BRIGHTNESS to p.brightness,
+                        Adjustment.CONTRAST to p.contrast,
+                        Adjustment.SATURATION to p.saturation,
+                        Adjustment.SHARPNESS to p.sharpness
+                    ),
+                    p.tilt,
+                    p.filter
+                )
+            }
+        }
+    }
+
     private var adjustJob: Job? = null
     private var tiltJob: Job? = null
 
     val uiState: StateFlow<ReviewUiState> = combine(repository.observe(sessionId), local) { session, l ->
         if (session == null) return@combine ReviewUiState(editor = null, missing = true)
+        noteRendered(session)
         ReviewUiState(editor = session.toEditor(l), ocr = l.ocr, dialog = l.dialog)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), ReviewUiState(editor = null))
 
@@ -135,14 +178,58 @@ class ReviewViewModel @Inject constructor(
         viewModelScope.launch {
             repository.observe(sessionId).filterNotNull().debounce(600).collect { runCatching { library.sync(it) } }
         }
+        // Real filter previews for the page on screen while the filter strip is open; rebuilt when
+        // its crop / side / rotation changes (not when only the filter changes).
+        viewModelScope.launch {
+            combine(repository.observe(sessionId).filterNotNull(), local) { s, l ->
+                if (l.tool != EditorTool.FILTERS) return@combine null
+                val p = s.pages.getOrNull(l.currentPage.coerceIn(0, (s.pages.size - 1).coerceAtLeast(0))) ?: return@combine null
+                p.id to p.previewGeometry()
+            }.distinctUntilChanged().collectLatest { key ->
+                val pageId = key?.first ?: return@collectLatest
+                val files = repository.filterPreviews(sessionId, pageId)
+                local.update {
+                    it.copy(previews = files.mapValues { (_, f) -> f.absolutePath }, previewsFor = pageId, previewsGeometry = key.second)
+                }
+            }
+        }
     }
+
+    /** Straighten angle not yet in the image on screen (0 while a mirror flip is rendering). */
+    private fun liveTilt(p: SessionPage, shownTilt: Float?, l: LocalState): Float {
+        val pending = l.pendingTilt[p.id]
+        if (!p.isRendering && pending == null) return 0f
+        if ((l.pendingTurn[p.id]?.flips ?: 0) % 2 != 0) return 0f
+        return (pending ?: p.tilt) - (shownTilt ?: p.tilt)
+    }
+
+    private fun SessionPage.previewGeometry(): Int = listOf(original, corners, warp, region, rotation, flipHorizontal, tilt).hashCode()
 
     private fun SessionPage.editState() =
         copy(processed = null, thumbnail = null, kind = null, version = 0, editStamp = 0, renderedStamp = -1, ocr = null)
 
     private fun trackHistory(session: ScanSession) {
         val state = session.pages.map { it.editState() }
-        val last = lastEditState
+        // A first render fills in auto-detected corners (null → found): that is not a user edit, and
+        // recording it left an undo step that visibly did nothing. Carry them into the baseline.
+        val last = lastEditState?.map { before ->
+            val now = state.firstOrNull { it.id == before.id }
+            if (now != null &&
+                before.corners == null &&
+                now.corners != null &&
+                before.copy(corners = now.corners, backCorners = now.backCorners) == now
+            ) {
+                now
+            } else if (now != null &&
+                before.backCorners == null &&
+                now.backCorners != null &&
+                before.copy(backCorners = now.backCorners) == now
+            ) {
+                now
+            } else {
+                before
+            }
+        }
         if (last != null && state != last) {
             if (restoring) {
                 restoring = false
@@ -172,6 +259,17 @@ class ReviewViewModel @Inject constructor(
     private fun ScanSession.toEditor(l: LocalState): EditorUiState {
         val pages = pages.map { p ->
             val path = p.processed?.let { repository.file(id, it).absolutePath }
+            val committed = mapOf(
+                Adjustment.BRIGHTNESS to p.brightness,
+                Adjustment.CONTRAST to p.contrast,
+                Adjustment.SATURATION to p.saturation,
+                Adjustment.SHARPNESS to p.sharpness
+            )
+            // What the image on screen was rendered with: while re-rendering it is the previous
+            // state, so preview from there; afterwards the image already has everything.
+            val shown = renderedState[p.id]
+            val live = l.pendingAdjust[p.id] ?: if (p.isRendering) committed else null
+            val base = shown?.adjust ?: committed
             EditorPage(
                 id = p.id.hashCode().toLong(),
                 key = p.id,
@@ -179,7 +277,29 @@ class ReviewViewModel @Inject constructor(
                 imagePath = path,
                 processing = p.isRendering,
                 aspect = path?.let(::aspectOf),
-                annotations = p.annotations
+                annotations = p.annotations,
+                rotationDegrees = l.pendingTurn[p.id]?.degrees ?: 0,
+                flipDegrees = (l.pendingTurn[p.id]?.flips ?: 0) * 180,
+                rotationBase = l.pendingTurn[p.id]?.base?.let { repository.file(id, it).absolutePath },
+                // B&W applies Tune inside the binarization (stroke weight etc.): a colour matrix
+                // can't show that, so those pages wait for the (quick) render instead.
+                liveColorMatrix = live?.takeIf { p.filter != ScanFilter.BLACK_WHITE }
+                    ?.let { com.rajdeep.unidoc.feature.scanner.editor.tunePreviewMatrix(base, it) },
+                liveTilt = liveTilt(p, shown?.tilt, l),
+                pendingPreview = if (p.isRendering &&
+                    shown != null &&
+                    shown.filter != p.filter &&
+                    l.previewsFor == p.id &&
+                    l.previewsGeometry == p.previewGeometry()
+                ) {
+                    l.previews[p.filter]
+                } else {
+                    null
+                },
+                previewColorMatrix = com.rajdeep.unidoc.feature.scanner.editor.tunePreviewMatrix(
+                    emptyMap(),
+                    l.pendingAdjust[p.id] ?: committed
+                )
             )
         }
         val index = l.currentPage.coerceIn(0, (pages.size - 1).coerceAtLeast(0))
@@ -204,7 +324,8 @@ class ReviewViewModel @Inject constructor(
             strokeWidth = l.strokeWidth,
             straighten = page?.let { l.pendingTilt[it.id] ?: it.tilt } ?: 0f,
             canUndo = l.canUndo,
-            canRedo = l.canRedo
+            canRedo = l.canRedo,
+            filterPreviews = if (page != null && l.previewsFor == page.id) l.previews else emptyMap()
         )
     }
 
@@ -220,24 +341,33 @@ class ReviewViewModel @Inject constructor(
     fun onAction(action: EditorAction) {
         when (action) {
             EditorAction.Back -> _effects.trySend(ReviewEffect.Close)
-            is EditorAction.PageChanged -> local.update { it.copy(currentPage = action.index) }
+            is EditorAction.PageChanged -> {
+                savedState[KEY_PAGE] = action.index
+                local.update { it.copy(currentPage = action.index) }
+            }
             is EditorAction.ToolSelected -> when (action.tool) {
                 EditorTool.CROP -> currentPage?.let { _effects.trySend(ReviewEffect.OpenCrop(sessionId, it.id)) }
                 EditorTool.TEXT -> recognize()
                 EditorTool.PAGES -> _effects.trySend(ReviewEffect.OpenPages(sessionId))
                 else -> local.update { it.copy(tool = action.tool) }
             }
-            is EditorAction.FilterSelected -> launchEdit { repository.setFilter(sessionId, it.id, action.filter) }
+            // Re-picking the current filter would only re-render the same pixels.
+            is EditorAction.FilterSelected -> if (currentPage?.filter != action.filter) {
+                launchEdit { repository.setFilter(sessionId, it.id, action.filter) }
+            }
             EditorAction.ApplyFilterToAll -> currentPage?.let { p ->
                 viewModelScope.launch { repository.applyFilterToAll(sessionId, p.filter) }
                 _effects.trySend(ReviewEffect.Message("Applying to all pages"))
             }
             is EditorAction.AdjustmentSelected -> local.update { it.copy(adjustment = action.adjustment) }
             is EditorAction.AdjustmentChanged -> adjust(action.value)
-            EditorAction.RotateLeft -> launchEdit { repository.rotate(sessionId, it.id, -90) }
-            EditorAction.RotateRight -> launchEdit { repository.rotate(sessionId, it.id, 90) }
-            EditorAction.FlipHorizontal -> launchEdit { repository.toggleFlip(sessionId, it.id) }
+            EditorAction.RotateLeft -> turn(degrees = -90)
+            EditorAction.RotateRight -> turn(degrees = 90)
+            EditorAction.FlipHorizontal -> turn(flip = true)
             is EditorAction.StraightenChanged -> tilt(action.degrees)
+            EditorAction.AutoStraighten -> autoStraighten()
+            EditorAction.ResetAdjustments -> resetAdjustments()
+            is EditorAction.Rename -> viewModelScope.launch { library.rename(sessionId, action.title) }
             is EditorAction.AnnotateToolSelected -> {
                 local.update { it.copy(annotateTool = action.tool) }
                 if (action.tool == AnnotateTool.WATERMARK) local.update { it.copy(dialog = ReviewDialog.Watermark) }
@@ -270,6 +400,47 @@ class ReviewViewModel @Inject constructor(
             local.update { it.copy(pendingAdjust = it.pendingAdjust - page.id) }
         }
     }
+
+    private fun resetAdjustments() {
+        val page = currentPage ?: return
+        adjustJob?.cancel()
+        local.update { it.copy(pendingAdjust = it.pendingAdjust - page.id) }
+        if (page.hasAdjustments) launchEdit { repository.setAdjustments(sessionId, it.id, 0f, 0f, 0f, 0f) }
+    }
+
+    private fun autoStraighten() {
+        val page = currentPage ?: return
+        tiltJob?.cancel()
+        local.update { it.copy(pendingTilt = it.pendingTilt - page.id) }
+        viewModelScope.launch {
+            val change = runCatching { repository.autoStraighten(sessionId, page.id) }.getOrNull()
+            _effects.trySend(
+                ReviewEffect.Message(
+                    when {
+                        change == null -> "No text lines to straighten by"
+                        change == 0f -> "Already straight"
+                        else -> "Straightened by ${"%.1f".format(kotlin.math.abs(change))}°"
+                    }
+                )
+            )
+        }
+    }
+
+    /** Turns / mirrors the page on screen at once; the re-render catches up behind it. */
+    private fun turn(degrees: Int = 0, flip: Boolean = false) {
+        val page = currentPage ?: return
+        val base = page.processedBeforeEdits()
+        local.update { l ->
+            // Still on the image the previous turn was made on → add up; otherwise start fresh.
+            val prev = l.pendingTurn[page.id]?.takeIf { it.base == base } ?: PendingTurn(base)
+            val next = prev.copy(degrees = prev.degrees + degrees, flips = prev.flips + if (flip) 1 else 0)
+            l.copy(pendingTurn = l.pendingTurn + (page.id to next))
+        }
+        launchEdit { if (flip) repository.toggleFlip(sessionId, it.id) else repository.rotate(sessionId, it.id, degrees) }
+    }
+
+    /** The image currently on screen for [this] page (the last finished render). */
+    private fun SessionPage.processedBeforeEdits(): String? = renderedState[id]?.processed ?: processed
 
     private fun tilt(degrees: Float) {
         val page = currentPage ?: return
@@ -377,6 +548,6 @@ class ReviewViewModel @Inject constructor(
     private companion object {
         const val KEY_PAGE = "page"
         const val MAX_HISTORY = 40
-        const val COMMIT_DELAY = 280L
+        const val COMMIT_DELAY = 380L
     }
 }

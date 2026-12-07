@@ -47,7 +47,15 @@ class LibraryRepository @Inject constructor(
 
     /** Creates or refreshes the library entry from the session on disk. */
     suspend fun sync(session: ScanSession) {
-        if (session.pages.isEmpty()) return
+        if (session.pages.isEmpty()) {
+            // No pages left: drop the stale entry (its thumbnail is gone). Undo in the editor brings
+            // the pages back, and the next sync re-creates it.
+            if (dao.document(session.id) != null) {
+                dao.deleteText(listOf(session.id))
+                dao.deleteDocuments(listOf(session.id))
+            }
+            return
+        }
         val existing = dao.document(session.id)
         val size = session.pages.sumOf { p -> p.processed?.let { scans.file(session.id, it).length() } ?: 0L }
         val thumb = session.pages.firstOrNull()?.thumbnail?.let { scans.file(session.id, it).absolutePath }

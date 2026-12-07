@@ -35,7 +35,7 @@ class DocumentDetector(
     private val workingSize: Int = 640,
     private val minAreaFraction: Double = 0.08,
     private val refine: Boolean = true,
-    private val refineSize: Int = 1800
+    private val refineSize: Int = 2400
 ) {
     data class Result(val quad: Quad, val confidence: Double)
 
@@ -632,11 +632,71 @@ class DocumentDetector(
 
     // ------------------------------------------------------------------ refinement
 
-    /** Re-locates each side on a large grey copy with sub-pixel accuracy; null if it fails. */
+    /**
+     * Re-locates each side with sub-pixel accuracy; null if it fails. Works on brightness first;
+     * when the page and the desk are about equally bright (white page in shade on a pale wooden or
+     * coloured desk) there is no brightness step to find, so it retries on the colour difference
+     * from the paper, which does show the edge.
+     */
     private fun refineQuad(bgr: Mat, coarse: Quad): Quad? = withMats {
         val gray = track(bgr.toGray())
         val (img, s) = gray.fitWithin(refineSize).let { track(it.first) to it.second }
         Imgproc.GaussianBlur(img, img, Size(3.0, 3.0), 0.0)
+        refineOn(img, s, coarse) ?: if (bgr.channels() >= 3) {
+            val (small, s2) = bgr.toBgr().let { full -> track(full).fitWithin(refineSize).let { track(it.first) to it.second } }
+            paperDistance(small, coarse.scaled(s2))?.let { d -> track(d) }?.let { d ->
+                Imgproc.GaussianBlur(d, d, Size(3.0, 3.0), 0.0)
+                refineOn(d, s2, coarse)
+            }
+        } else {
+            null
+        }
+    }
+
+    /**
+     * Per-pixel colour distance from the paper (8-bit, 0 = paper colour), with the paper colour
+     * taken as the median Lab colour of the middle of [q] (pixel coordinates of [bgr]).
+     */
+    private fun paperDistance(bgr: Mat, q: Quad): Mat? = withMats {
+        val lab = mat()
+        Imgproc.cvtColor(bgr, lab, Imgproc.COLOR_BGR2Lab)
+        val w = lab.cols()
+        val h = lab.rows()
+        val data = ByteArray(w * h * 3)
+        lab.get(0, 0, data)
+        val pts = q.points
+        val ls = ArrayList<Int>()
+        val aa = ArrayList<Int>()
+        val bs = ArrayList<Int>()
+        for (iu in 0..10) {
+            for (iv in 0..10) {
+                val u = 0.2 + 0.6 * iu / 10
+                val v = 0.2 + 0.6 * iv / 10
+                val x = ((1 - u) * (1 - v) * pts[0].x + u * (1 - v) * pts[1].x + u * v * pts[2].x + (1 - u) * v * pts[3].x).roundToInt()
+                val y = ((1 - u) * (1 - v) * pts[0].y + u * (1 - v) * pts[1].y + u * v * pts[2].y + (1 - u) * v * pts[3].y).roundToInt()
+                if (x !in 0 until w || y !in 0 until h) continue
+                val i = (y * w + x) * 3
+                ls += data[i].toInt() and 0xFF
+                aa += data[i + 1].toInt() and 0xFF
+                bs += data[i + 2].toInt() and 0xFF
+            }
+        }
+        if (ls.size < 20) return@withMats null
+        val pl = ls.sorted()[ls.size / 2]
+        val pa = aa.sorted()[aa.size / 2]
+        val pb = bs.sorted()[bs.size / 2]
+        val out = ByteArray(w * h)
+        for (i in 0 until w * h) {
+            val dl = (data[i * 3].toInt() and 0xFF) - pl
+            val da = ((data[i * 3 + 1].toInt() and 0xFF) - pa) * 2
+            val db = ((data[i * 3 + 2].toInt() and 0xFF) - pb) * 2
+            out[i] = sqrt((dl * dl + da * da + db * db).toDouble()).toInt().coerceAtMost(255).toByte()
+        }
+        Mat(h, w, CvType.CV_8UC1).also { it.put(0, 0, out) }
+    }
+
+    /** Side re-location on one 8-bit image [img] (the frame scaled by [s]); null if it fails. */
+    private fun refineOn(img: Mat, s: Double, coarse: Quad): Quad? = withMats {
         val w = img.cols()
         val h = img.rows()
         val data = ByteArray(w * h)
@@ -655,6 +715,21 @@ class DocumentDetector(
         val cx = pts.sumOf { it.x } / 4
         val cy = pts.sumOf { it.y } / 4
         val reach = max(6.0, max(w, h) * 0.012)
+        // Page colour: median grey over the middle of the quad (margins near one side can hold a
+        // photo or a coloured band, so a per-side sample would be fooled).
+        val paper = run {
+            val vals = ArrayList<Double>()
+            for (iu in 0..14) {
+                for (iv in 0..14) {
+                    val u = 0.15 + 0.7 * iu / 14
+                    val v = 0.15 + 0.7 * iv / 14
+                    val x = (1 - u) * (1 - v) * pts[0].x + u * (1 - v) * pts[1].x + u * v * pts[2].x + (1 - u) * v * pts[3].x
+                    val y = (1 - u) * (1 - v) * pts[0].y + u * (1 - v) * pts[1].y + u * v * pts[2].y + (1 - u) * v * pts[3].y
+                    if (x in 0.0..(w - 1.0) && y in 0.0..(h - 1.0)) vals += px(x, y)
+                }
+            }
+            vals.sorted().let { if (it.isEmpty()) null else it[it.size / 2] }
+        }
         val lines = (0 until 4).map { side ->
             val a = pts[side]
             val b = pts[(side + 1) % 4]
@@ -665,40 +740,57 @@ class DocumentDetector(
                 nxs = -nxs
                 nys = -nys
             }
-            val found = ArrayList<Pt>()
             val samples = 60
+            val found = ArrayList<Pt>()
             for (i in 0 until samples) {
                 val t = 0.08 + 0.84 * i / (samples - 1)
                 val bx = a.x + (b.x - a.x) * t
                 val by = a.y + (b.y - a.y) * t
-                var bestD = 0.0
-                var bestOff = 0.0
+                fun at(o: Double): Double? {
+                    val x = bx + nxs * o
+                    val y = by + nys * o
+                    return if (x in 0.0..(w - 1.0) && y in 0.0..(h - 1.0)) px(x, y) else null
+                }
+                val offs = ArrayList<Double>()
+                val steps = ArrayList<Double>()
                 var o = -reach
-                val profile = ArrayList<Pair<Double, Double>>()
                 while (o <= reach) {
-                    val x0 = bx + nxs * (o - 1)
-                    val y0 = by + nys * (o - 1)
-                    val x1 = bx + nxs * (o + 1)
-                    val y1 = by + nys * (o + 1)
-                    if (x0 in 0.0..(w - 1.0) && y0 in 0.0..(h - 1.0) && x1 in 0.0..(w - 1.0) && y1 in 0.0..(h - 1.0)) {
+                    val lo = at(o - 1)
+                    val hi = at(o + 1)
+                    if (lo != null && hi != null) {
                         // Inside → outside step; paper is usually brighter, but take either sign.
-                        val d = abs(px(x0, y0) - px(x1, y1))
-                        profile += o to d
-                        if (d > bestD) {
-                            bestD = d
-                            bestOff = o
-                        }
+                        offs += o
+                        steps += abs(lo - hi)
                     }
                     o += 0.5
                 }
-                if (bestD < 12) continue
+                if (steps.isEmpty()) continue
+                var idx = steps.indices.maxBy { steps[it] }
+                if (steps[idx] < 12) continue
+                // The strongest step is not always the page edge: a page lying on a pale band of a
+                // striped cloth has a weak paper→band step and a strong band→stripe step a few pixels
+                // further out. Prefer the outermost step where the paper actually ends: paper on the
+                // inner side and something that is not paper further out. "Outermost" skips boxes
+                // printed near the margin (an ID photo); the not-paper-further-out test rejects the
+                // edges of text strokes.
+                if (paper != null) {
+                    val tol = 12.0
+                    val paperEdge = steps.indices.filter { k ->
+                        val d = steps[k]
+                        if (d < 12 || (k > 0 && steps[k - 1] > d) || (k < steps.size - 1 && steps[k + 1] > d)) return@filter false
+                        val inner = at(offs[k] - 3) ?: return@filter false
+                        val out1 = at(offs[k] + 4) ?: return@filter false
+                        val out2 = at(offs[k] + 8) ?: out1
+                        abs(inner - paper) <= tol && abs(out1 - paper) > tol && abs(out2 - paper) > tol
+                    }.maxByOrNull { offs[it] }
+                    if (paperEdge != null) idx = paperEdge
+                }
                 // Parabolic sub-pixel peak.
-                val idx = profile.indexOfFirst { it.first == bestOff }
-                var off = bestOff
-                if (idx > 0 && idx < profile.size - 1) {
-                    val l = profile[idx - 1].second
-                    val c = profile[idx].second
-                    val r = profile[idx + 1].second
+                var off = offs[idx]
+                if (idx > 0 && idx < steps.size - 1) {
+                    val l = steps[idx - 1]
+                    val c = steps[idx]
+                    val r = steps[idx + 1]
                     val den = l - 2 * c + r
                     if (abs(den) > 1e-9) off += (0.5 * (l - r) / den * 0.5).coerceIn(-0.5, 0.5)
                 }
@@ -752,10 +844,27 @@ class DocumentDetector(
     }
 
     companion object {
-        /** Variance of the Laplacian: higher = sharper. ~>60 at 480 px is acceptably sharp. */
-        fun sharpness(input: Mat): Double = withMats {
+        /**
+         * Variance of the Laplacian: higher = sharper. ~>60 at 480 px is acceptably sharp. With
+         * [region] (normalized quad) only the middle of the page counts, so a sharp desk or a
+         * blurry background can't decide whether the page itself is in focus.
+         */
+        fun sharpness(input: Mat, region: Quad? = null): Double = withMats {
             val gray = track(input.toGray())
-            val (small, _) = gray.fitWithin(640).let { track(it.first) to it.second }
+            val (full, _) = gray.fitWithin(640).let { track(it.first) to it.second }
+            val small = region?.let { q ->
+                val xs = q.points.map { it.x * full.cols() }
+                val ys = q.points.map { it.y * full.rows() }
+                val x0 = xs.min()
+                val y0 = ys.min()
+                val bw = xs.max() - x0
+                val bh = ys.max() - y0
+                val left = (x0 + bw * 0.12).roundToInt().coerceIn(0, full.cols() - 2)
+                val top = (y0 + bh * 0.12).roundToInt().coerceIn(0, full.rows() - 2)
+                val right = (x0 + bw * 0.88).roundToInt().coerceIn(left + 1, full.cols())
+                val bottom = (y0 + bh * 0.88).roundToInt().coerceIn(top + 1, full.rows())
+                if (right - left < 16 || bottom - top < 16) null else track(full.submat(top, bottom, left, right))
+            } ?: full
             val lap = mat()
             Imgproc.Laplacian(small, lap, CvType.CV_64F)
             val mean = track(MatOfDouble())

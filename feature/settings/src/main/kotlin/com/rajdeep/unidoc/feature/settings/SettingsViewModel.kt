@@ -18,9 +18,44 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
 @HiltViewModel
-class SettingsViewModel @Inject constructor(private val repository: SettingsRepository, private val probe: CloudProbe) : ViewModel() {
+class SettingsViewModel @Inject constructor(
+    private val repository: SettingsRepository,
+    private val probe: CloudProbe,
+    @param:dagger.hilt.android.qualifiers.ApplicationContext private val context: android.content.Context
+) : ViewModel() {
     private val _probeState = MutableStateFlow<ProbeState>(ProbeState.Idle)
     val probeState: StateFlow<ProbeState> = _probeState.asStateFlow()
+
+    /** Space used by documents and by temporary files (exports, conversions, previews). */
+    private val _storage = MutableStateFlow<StorageInfo?>(null)
+    val storage: StateFlow<StorageInfo?> = _storage.asStateFlow()
+
+    init {
+        refreshStorage()
+    }
+
+    private fun refreshStorage() = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        fun size(f: java.io.File): Long = if (f.isDirectory) f.listFiles()?.sumOf(::size) ?: 0L else f.length()
+        _storage.value = StorageInfo(
+            documents = size(java.io.File(context.filesDir, "scan_sessions")),
+            temporary = size(context.cacheDir)
+        )
+    }
+
+    /** Clears temporary files not touched in the last few minutes (never a running job's files). */
+    fun clearTemporary() = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+        val cutoff = System.currentTimeMillis() - 10 * 60_000L
+        fun clear(f: java.io.File) {
+            if (f.isDirectory) {
+                f.listFiles()?.forEach(::clear)
+                if (f != context.cacheDir && f.listFiles().isNullOrEmpty() && f.lastModified() < cutoff) f.delete()
+            } else if (f.lastModified() < cutoff) {
+                f.delete()
+            }
+        }
+        runCatching { clear(context.cacheDir) }
+        refreshStorage()
+    }
 
     val settings: StateFlow<UserSettings?> = repository.settings
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
@@ -71,6 +106,8 @@ sealed interface SettingsAction {
 
     data object ResetProbe : SettingsAction
 }
+
+data class StorageInfo(val documents: Long, val temporary: Long)
 
 sealed interface ProbeState {
     data object Idle : ProbeState

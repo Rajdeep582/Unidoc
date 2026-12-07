@@ -1,18 +1,23 @@
 package com.rajdeep.unidoc.feature.scanner.editor
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -21,13 +26,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.CropFree
+import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -36,6 +44,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
@@ -43,19 +52,22 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.toSize
 import androidx.core.view.ViewCompat
 import com.rajdeep.unidoc.core.ui.components.DocumentThumbnail
 import com.rajdeep.unidoc.core.ui.components.GradientButton
@@ -65,16 +77,21 @@ import com.rajdeep.unidoc.core.ui.motion.rememberHaptics
 import com.rajdeep.unidoc.core.ui.theme.Dimens
 import com.rajdeep.unidoc.core.ui.theme.UnidocTheme
 import kotlin.math.roundToInt
+import kotlinx.coroutines.launch
 
 private const val LOUPE_ZOOM = 2.6f
+
+private const val MAX_ZOOM = 6f
 
 /**
  * Manual crop with 8 handles: 4 corners + the middle of each side (slides that side).
  *
- * Touches respond on contact (no drag slop), the handle keeps its offset from the finger (no
- * jump), outlines that would cross or collapse are refused, and a magnifier shows the exact
- * pixels under the handle. While dragging, edits stay local and are committed on release, so
- * the outline never flickers between the finger and a lagging state round-trip.
+ * The photo fills the screen. Pinch or double-tap to zoom (up to 6×) and drag with one finger to
+ * look around — for pixel-exact edges on small print or ID cards. Handles stay the same size on
+ * screen at any zoom. Touches respond on contact (no drag slop), the handle keeps its offset from
+ * the finger (no jump), outlines that would cross or collapse are refused, and a magnifier shows
+ * the exact pixels under the handle. While dragging, edits stay local and are committed on
+ * release, so the outline never flickers between the finger and a lagging state round-trip.
  *
  * [corners] are normalized (0..1) TL, TR, BR, BL over the upright photo. [image] is that photo
  * (any resolution with the same aspect); [placeholder] is shown while it loads.
@@ -91,7 +108,11 @@ fun CropScreen(
     imageAspectRatio: Float = 1f / 1.414f,
     image: ImageBitmap? = null,
     applying: Boolean = false,
-    placeholder: @Composable () -> Unit = { DocumentThumbnail(seed = 11, modifier = Modifier.fillMaxSize()) }
+    placeholder: @Composable () -> Unit = { DocumentThumbnail(seed = 11, modifier = Modifier.fillMaxSize()) },
+    /** ID card with a back side: show a Front / Back switch. */
+    hasBack: Boolean = false,
+    back: Boolean = false,
+    onSwitchSide: (Boolean) -> Unit = {}
 ) {
     val colors = UnidocTheme.colors
     val haptics = rememberHaptics()
@@ -103,26 +124,70 @@ fun CropScreen(
     val accent = colors.gradientStart
     val accentEnd = colors.gradientEnd
 
+    // Zoom of the whole photo area: screen = area * scale + pan (origin top-left).
+    var scale by remember { mutableFloatStateOf(1f) }
+    var pan by remember { mutableStateOf(Offset.Zero) }
+    var areaSize by remember { mutableStateOf(IntSize.Zero) }
+    val zoomAnim = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+    // Another side is another photo: start it at fit.
+    LaunchedEffect(back) {
+        scale = 1f
+        pan = Offset.Zero
+    }
+
     UnidocTheme(darkTheme = true) {
-        Column(modifier.fillMaxSize().background(Color(0xFF0E110C))) {
-            UnidocTopBar(title = "Adjust edges", subtitle = "Drag a corner or the middle of a side", onBack = onBack)
-            // Touches are taken by the whole editor area (not just the photo), so a corner on the
-            // photo edge is grabbable from outside too, and the system back-swipe is switched off
-            // around the handles so edge corners respond on the first touch.
-            var areaOrigin by remember { mutableStateOf(Offset.Zero) }
-            var photoInRoot by remember { mutableStateOf<Rect?>(null) }
-            val photoRect = photoInRoot?.translate(-areaOrigin)
-            val currentRect by rememberUpdatedState(photoRect)
+        Box(modifier.fillMaxSize().background(Color(0xFF04070D))) {
             val density = LocalDensity.current
+            val inset = with(density) { 14.dp.toPx() }
             val radius = with(density) { 44.dp.toPx() }
             val excl = with(density) { 30.dp.toPx() }
+            var topPx by remember { mutableIntStateOf(0) }
+            var bottomPx by remember { mutableIntStateOf(0) }
+            // Photo fitted between the floating bars (unzoomed, area coordinates).
+            val photo = run {
+                val aw = areaSize.width.toFloat()
+                val ah = areaSize.height.toFloat()
+                val freeTop = topPx + inset
+                val freeH = (ah - topPx - bottomPx - inset * 2).coerceAtLeast(1f)
+                val freeW = (aw - inset * 2).coerceAtLeast(1f)
+                val w = minOf(freeW, freeH * imageAspectRatio)
+                val h = w / imageAspectRatio
+                Rect(Offset((aw - w) / 2, freeTop + (freeH - h) / 2), Size(w, h))
+            }
+            val currentPhoto by rememberUpdatedState(photo)
+            val currentScale by rememberUpdatedState(scale)
+            val currentPan by rememberUpdatedState(pan)
+
+            fun clampPan(p: Offset, s: Float): Offset = Offset(
+                p.x.coerceIn(areaSize.width * (1 - s), 0f),
+                p.y.coerceIn(areaSize.height * (1 - s), 0f)
+            )
+            fun zoomTo(target: Float, at: Offset) {
+                val s0 = scale
+                val p0 = pan
+                val q = (at - p0) / s0
+                val p1 = clampPan(at - q * target, target)
+                scope.launch {
+                    zoomAnim.snapTo(0f)
+                    zoomAnim.animateTo(1f, spring(stiffness = Spring.StiffnessMediumLow)) {
+                        scale = s0 + (target - s0) * value
+                        pan = p0 + (p1 - p0) * value
+                    }
+                }
+            }
+
+            // Screen position of a photo-local point.
+            fun toScreen(q: Offset) = (q + photo.topLeft) * scale + pan
+
             val view = LocalView.current
+            var areaOrigin by remember { mutableStateOf(Offset.Zero) }
             // Corners + left/right side handles: 6 × 60 dp, within Android's 200 dp per-edge budget.
-            LaunchedEffect(local, photoInRoot) {
-                val r = photoInRoot ?: return@LaunchedEffect
-                val pts = CropGeometry.handles(CropGeometry.toPx(local, r.width, r.height))
+            LaunchedEffect(local, photo, scale, pan, areaOrigin) {
+                if (photo.width < 2f) return@LaunchedEffect
+                val pts = CropGeometry.handles(CropGeometry.toPx(local, photo.width, photo.height))
                 val rects = listOf(0, 1, 2, 3, 5, 7).map { i ->
-                    val c = pts[i] + r.topLeft
+                    val c = toScreen(pts[i]) + areaOrigin
                     android.graphics.Rect(
                         (c.x - excl).roundToInt(),
                         (c.y - excl).roundToInt(),
@@ -133,88 +198,186 @@ fun CropScreen(
                 ViewCompat.setSystemGestureExclusionRects(view, rects)
             }
             DisposableEffect(view) { onDispose { ViewCompat.setSystemGestureExclusionRects(view, emptyList()) } }
+
             Box(
                 Modifier
-                    .weight(1f)
-                    .fillMaxWidth()
+                    .fillMaxSize()
+                    .onSizeChanged { areaSize = it }
                     .onPlaced { areaOrigin = it.positionInRoot() }
                     .pointerInput(Unit) {
+                        var lastTapAt = 0L
+                        var lastTapPos = Offset.Zero
                         awaitEachGesture {
                             val down = awaitFirstDown(requireUnconsumed = false)
-                            val rect = currentRect ?: return@awaitEachGesture
+                            val rect = currentPhoto
+                            val s0 = currentScale
                             val w = rect.width
                             val h = rect.height
+                            fun photoLocal(p: Offset) = (p - currentPan) / currentScale - rect.topLeft
                             val startPx = CropGeometry.toPx(currentLocal, w, h)
-                            val handle = CropGeometry.pick(startPx, down.position - rect.topLeft, radius)
-                            if (handle == CropGeometry.NONE) return@awaitEachGesture
-                            down.consume()
-                            dragging = handle
-                            haptics.tick()
-                            // Keep the handle where it was relative to the finger.
-                            val grab = CropGeometry.handles(startPx)[handle] - (down.position - rect.topLeft)
+                            var handle = CropGeometry.pick(startPx, photoLocal(down.position), radius / s0)
+                            var grab = Offset.Zero
                             var last = startPx
+                            if (handle != CropGeometry.NONE) {
+                                down.consume()
+                                dragging = handle
+                                haptics.tick()
+                                // Keep the handle where it was relative to the finger.
+                                grab = CropGeometry.handles(startPx)[handle] - photoLocal(down.position)
+                            }
+                            var multi = false
+                            var travel = 0f
                             while (true) {
                                 val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) break
-                                change.consume()
-                                val moved = CropGeometry.move(startPx, handle, change.position - rect.topLeft + grab, w, h)
-                                if (moved != null) {
-                                    last = moved
-                                    local = CropGeometry.toNorm(moved, w, h)
+                                val pressed = event.changes.count { it.pressed }
+                                if (pressed == 0) break
+                                if (pressed >= 2) {
+                                    if (handle != CropGeometry.NONE) {
+                                        // A second finger means "zoom", not "move this corner".
+                                        local = CropGeometry.toNorm(startPx, w, h)
+                                        last = startPx
+                                        handle = CropGeometry.NONE
+                                        dragging = CropGeometry.NONE
+                                    }
+                                    multi = true
+                                    val c = event.calculateCentroid(useCurrent = true)
+                                    val z = event.calculateZoom()
+                                    val s = (currentScale * z).coerceIn(1f, MAX_ZOOM)
+                                    val q = (c - currentPan) / currentScale
+                                    pan = clampPan(c - q * s + event.calculatePan(), s)
+                                    scale = s
+                                    event.changes.forEach { it.consume() }
+                                    continue
+                                }
+                                val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()
+                                if (handle != CropGeometry.NONE) {
+                                    change.consume()
+                                    travel += change.positionChange().getDistance()
+                                    val moved = CropGeometry.moveToward(startPx, last, handle, photoLocal(change.position) + grab, w, h)
+                                    if (moved != last) {
+                                        last = moved
+                                        local = CropGeometry.toNorm(moved, w, h)
+                                    }
+                                } else if (!multi) {
+                                    val d = change.positionChange()
+                                    travel += d.getDistance()
+                                    if (currentScale > 1.01f && travel > viewConfiguration.touchSlop) {
+                                        pan = clampPan(currentPan + d, currentScale)
+                                        change.consume()
+                                    }
                                 }
                             }
-                            dragging = CropGeometry.NONE
-                            commit(CropGeometry.toNorm(last, w, h))
+                            if (handle != CropGeometry.NONE) {
+                                dragging = CropGeometry.NONE
+                                commit(CropGeometry.toNorm(last, w, h))
+                            }
+                            // A tap (also on a handle, without moving it) counts towards double-tap zoom.
+                            if (!multi && travel <= viewConfiguration.touchSlop) {
+                                val now = System.currentTimeMillis()
+                                if (now - lastTapAt < 320 && (down.position - lastTapPos).getDistance() < 60f) {
+                                    zoomTo(if (currentScale > 1.01f) 1f else 2.5f, down.position)
+                                    lastTapAt = 0L
+                                } else {
+                                    lastTapAt = now
+                                    lastTapPos = down.position
+                                }
+                            }
                         }
                     }
-                    .padding(horizontal = 32.dp, vertical = Dimens.SpaceL),
-                contentAlignment = Alignment.Center
             ) {
-                BoxWithConstraints(
+                // Zoomed layer: photo + outline (strokes counter-scaled to stay crisp and thin).
+                Box(
                     Modifier
-                        .aspectRatio(imageAspectRatio, matchHeightConstraintsFirst = true)
-                        .onPlaced { photoInRoot = Rect(it.positionInRoot(), it.size.toSize()) }
-                ) {
-                    if (image == null) placeholder()
-                    Canvas(
-                        Modifier.fillMaxSize()
-                    ) {
-                        image?.let {
-                            drawImage(
-                                it,
-                                dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                                filterQuality = FilterQuality.Medium
-                            )
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            scaleX = scale
+                            scaleY = scale
+                            translationX = pan.x
+                            translationY = pan.y
                         }
-                        val pts = CropGeometry.toPx(local, size.width, size.height)
-                        drawOutline(pts, dragging, accent, accentEnd, scrim = true)
+                ) {
+                    if (photo.width > 2f) {
+                        Box(
+                            Modifier
+                                .offset { IntOffset(photo.left.roundToInt(), photo.top.roundToInt()) }
+                                .size(with(density) { photo.width.toDp() }, with(density) { photo.height.toDp() })
+                        ) {
+                            if (image == null) placeholder()
+                            Canvas(Modifier.fillMaxSize()) {
+                                image?.let {
+                                    drawImage(
+                                        it,
+                                        dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
+                                        filterQuality = if (scale > 1.5f) FilterQuality.High else FilterQuality.Medium
+                                    )
+                                }
+                                val pts = CropGeometry.toPx(local, size.width, size.height)
+                                drawOutline(pts, dragging, accent, accentEnd, scrim = true, scale = 1f / scale)
+                            }
+                        }
                     }
-                    if (dragging != CropGeometry.NONE) {
-                        val pts = CropGeometry.toPx(local, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat())
-                        Loupe(
-                            focus = CropGeometry.handles(pts)[dragging],
-                            corners = pts,
-                            active = dragging,
-                            areaW = constraints.maxWidth.toFloat(),
-                            areaH = constraints.maxHeight.toFloat(),
-                            image = image,
-                            accent = accent,
-                            accentEnd = accentEnd
-                        )
+                }
+                if (dragging != CropGeometry.NONE && photo.width > 2f) {
+                    val pts = CropGeometry.toPx(local, photo.width, photo.height)
+                    val focus = CropGeometry.handles(pts)[dragging]
+                    Loupe(
+                        focus = focus,
+                        screenFocus = toScreen(focus),
+                        corners = pts,
+                        photoW = photo.width,
+                        photoH = photo.height,
+                        areaW = areaSize.width.toFloat(),
+                        image = image,
+                        accent = accent,
+                        accentEnd = accentEnd,
+                        zoom = (LOUPE_ZOOM * scale).coerceAtMost(LOUPE_ZOOM * 2.2f) / scale
+                    )
+                }
+            }
+
+            // Floating top bar over the photo.
+            Column(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .onSizeChanged { topPx = it.height }
+            ) {
+                Box(Modifier.fillMaxWidth().background(Color(0xF504070D))) {
+                    UnidocTopBar(
+                        title = "Adjust edges",
+                        subtitle = if (scale > 1.01f) "Drag to look around · double-tap to fit" else "Drag a handle · pinch to zoom",
+                        onBack = onBack
+                    )
+                }
+                Box(Modifier.fillMaxWidth().height(18.dp).background(Brush.verticalGradient(listOf(Color(0xF504070D), Color.Transparent))))
+                if (hasBack) {
+                    Row(
+                        Modifier.align(Alignment.CenterHorizontally).padding(bottom = Dimens.SpaceS),
+                        horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceS)
+                    ) {
+                        UnidocChip("Front", !back, { onSwitchSide(false) })
+                        UnidocChip("Back", back, { onSwitchSide(true) })
                     }
                 }
             }
+            // Floating bottom bar.
             Row(
                 Modifier
+                    .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .background(Brush.verticalGradient(0f to Color.Transparent, 0.3f to Color(0xD904070D), 1f to Color(0xF704070D)))
                     .navigationBarsPadding()
-                    .padding(Dimens.Gutter),
+                    .padding(horizontal = Dimens.Gutter, vertical = Dimens.SpaceM)
+                    .onSizeChanged { bottomPx = it.height },
                 horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceS),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 UnidocChip("Auto", false, onAutoDetect, leadingIcon = Icons.Rounded.AutoFixHigh)
                 UnidocChip("Full", false, onNoCrop, leadingIcon = Icons.Rounded.CropFree)
+                if (scale > 1.01f) {
+                    UnidocChip("${(scale * 100).roundToInt()}%", false, { zoomTo(1f, Offset.Zero) }, leadingIcon = Icons.Rounded.ZoomOutMap)
+                }
                 Box(Modifier.weight(1f))
                 GradientButton(
                     if (applying) "Applying…" else "Apply",
@@ -267,32 +430,35 @@ private fun DrawScope.drawOutline(pts: List<Offset>, active: Int, accent: Color,
 }
 
 /**
- * Magnifier drawn straight from the photo bitmap (sharp, no extra image load), parked in the top
- * corner away from the finger so it never sits under it.
+ * Magnifier drawn straight from the photo bitmap (sharp, no extra image load), floating above the
+ * finger on screen. [focus] and [corners] are in photo pixels (unzoomed layout), [screenFocus] is
+ * where that point is on screen; [zoom] is the magnification relative to the unzoomed photo.
  */
 @Composable
 private fun Loupe(
     focus: Offset,
+    screenFocus: Offset,
     corners: List<Offset>,
-    active: Int,
+    photoW: Float,
+    photoH: Float,
     areaW: Float,
-    areaH: Float,
     image: ImageBitmap?,
     accent: Color,
-    accentEnd: Color
+    accentEnd: Color,
+    zoom: Float
 ) {
     val density = LocalDensity.current
     val sizeDp = 124.dp
     val sizePx = with(density) { sizeDp.toPx() }
-    val margin = with(density) { 4.dp.toPx() }
-    // Float above the finger (the image box isn't clipped, so it may rise into the margin);
-    // near the top, sit beside the finger instead, on the side with more room.
-    val gap = sizePx * 0.35f
-    val (x, y) = if (focus.y - gap - sizePx >= -sizePx * 0.9f) {
-        (focus.x - sizePx / 2).coerceIn(-margin * 6, areaW - sizePx + margin * 6) to focus.y - gap - sizePx
+    val margin = with(density) { 8.dp.toPx() }
+    val topLimit = with(density) { 96.dp.toPx() }
+    // Above the finger; near the top, beside it on the side with more room.
+    val gap = sizePx * 0.4f
+    val (x, y) = if (screenFocus.y - gap - sizePx >= topLimit) {
+        (screenFocus.x - sizePx / 2).coerceIn(margin, areaW - sizePx - margin) to screenFocus.y - gap - sizePx
     } else {
-        val toRight = focus.x < areaW / 2
-        (if (toRight) focus.x + gap else focus.x - gap - sizePx) to (focus.y - sizePx / 2).coerceAtLeast(-sizePx * 0.9f)
+        val toRight = screenFocus.x < areaW / 2
+        (if (toRight) screenFocus.x + gap else screenFocus.x - gap - sizePx) to (screenFocus.y - sizePx / 2).coerceAtLeast(topLimit)
     }
     Canvas(
         Modifier
@@ -300,18 +466,18 @@ private fun Loupe(
             .size(sizeDp)
             .shadow(14.dp, CircleShape)
             .clip(CircleShape)
-            .background(Color(0xFF1A1E16))
+            .background(Color(0xFF141A26))
     ) {
         val circle = Path().apply { addOval(Rect(0f, 0f, size.width, size.height)) }
         clipPath(circle) {
-            // Map display coords → loupe: centre on focus, zoom.
-            val ox = size.width / 2 - focus.x * LOUPE_ZOOM
-            val oy = size.height / 2 - focus.y * LOUPE_ZOOM
+            // Map photo coords → loupe: centre on focus, zoom.
+            val ox = size.width / 2 - focus.x * zoom
+            val oy = size.height / 2 - focus.y * zoom
             if (image != null) {
-                val sx = image.width / areaW
-                val sy = image.height / areaH
-                val halfW = size.width / 2 / LOUPE_ZOOM
-                val halfH = size.height / 2 / LOUPE_ZOOM
+                val sx = image.width / photoW
+                val sy = image.height / photoH
+                val halfW = size.width / 2 / zoom
+                val halfH = size.height / 2 / zoom
                 val left = ((focus.x - halfW) * sx).roundToInt()
                 val top = ((focus.y - halfH) * sy).roundToInt()
                 val srcW = (halfW * 2 * sx).roundToInt().coerceAtLeast(1)
@@ -321,19 +487,19 @@ private fun Loupe(
                 val ct = top.coerceIn(0, image.height - 1)
                 val cr = (left + srcW).coerceIn(cl + 1, image.width)
                 val cb = (top + srcH).coerceIn(ct + 1, image.height)
-                val dstX = ((cl - left) / sx * LOUPE_ZOOM)
-                val dstY = ((ct - top) / sy * LOUPE_ZOOM)
+                val dstX = ((cl - left) / sx * zoom)
+                val dstY = ((ct - top) / sy * zoom)
                 drawImage(
                     image,
                     srcOffset = IntOffset(cl, ct),
                     srcSize = IntSize(cr - cl, cb - ct),
                     dstOffset = IntOffset(dstX.roundToInt(), dstY.roundToInt()),
-                    dstSize = IntSize(((cr - cl) / sx * LOUPE_ZOOM).roundToInt(), ((cb - ct) / sy * LOUPE_ZOOM).roundToInt()),
+                    dstSize = IntSize(((cr - cl) / sx * zoom).roundToInt(), ((cb - ct) / sy * zoom).roundToInt()),
                     filterQuality = FilterQuality.High
                 )
             }
             translate(ox, oy) {
-                val zoomed = corners.map { it * LOUPE_ZOOM }
+                val zoomed = corners.map { it * zoom }
                 val path = Path().apply {
                     moveTo(zoomed[0].x, zoomed[0].y)
                     for (i in 1 until 4) lineTo(zoomed[i].x, zoomed[i].y)

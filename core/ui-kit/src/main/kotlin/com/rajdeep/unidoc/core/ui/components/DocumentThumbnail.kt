@@ -34,8 +34,8 @@ fun DocumentThumbnail(
     content: (@Composable BoxScope.() -> Unit)? = null
 ) {
     val colors = UnidocTheme.colors
-    val sheet = if (colors.isDark) Color(0xFFF4F6EE) else Color.White
-    val ink = Color(0xFF232A1A)
+    val sheet = if (colors.isDark) Color(0xFFF2F5FB) else Color.White
+    val ink = Color(0xFF1C2333)
     val shape = RoundedCornerShape(10.dp)
     Box(modifier.aspectRatio(aspectRatio)) {
         if (pageCount > 1) {

@@ -87,13 +87,15 @@ fun ReviewRouteScreen(
                 val markup = editor.activeTool == EditorTool.ANNOTATE && page.key == editor.page?.key
                 ScanPageImage(
                     page = page,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxSize(),
                     markupTool = if (markup) editor.annotateTool else null,
                     markupColor = viewModel.annotationColor,
                     markupStroke = editor.strokeWidth,
                     onAnnotations = { viewModel.setAnnotations(page.key, it) },
                     onTextRequest = viewModel::requestText,
-                    onSignatureRequest = viewModel::requestSignature
+                    onSignatureRequest = viewModel::requestSignature,
+                    onShown = onShown,
+                    zoomedIn = zoomedIn
                 )
             }
         )

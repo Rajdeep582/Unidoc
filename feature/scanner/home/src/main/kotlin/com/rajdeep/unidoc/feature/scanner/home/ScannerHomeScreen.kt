@@ -1,5 +1,6 @@
 package com.rajdeep.unidoc.feature.scanner.home
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -55,6 +57,7 @@ import com.rajdeep.unidoc.core.model.SortOrder
 import com.rajdeep.unidoc.core.ui.components.ConfirmDialog
 import com.rajdeep.unidoc.core.ui.components.EmptyState
 import com.rajdeep.unidoc.core.ui.components.ErrorState
+import com.rajdeep.unidoc.core.ui.components.HideBottomBar
 import com.rajdeep.unidoc.core.ui.components.IconButtonSurface
 import com.rajdeep.unidoc.core.ui.components.ScreenHeader
 import com.rajdeep.unidoc.core.ui.components.SearchField
@@ -81,6 +84,7 @@ data class ScannerHomeCallbacks(
     val onMergeSelected: (Set<String>) -> Unit = {},
     val onMoveSelected: (Set<String>) -> Unit = {},
     val onDeleteSelected: (Set<String>) -> Unit = {},
+    val onRenameSelected: (String) -> Unit = {},
     val onFolderLongPress: (com.rajdeep.unidoc.core.model.Folder) -> Unit = {}
 )
 
@@ -96,6 +100,7 @@ fun ScannerHomeScreen(
     val context = androidx.compose.ui.platform.LocalContext.current
     var moveIds by remember { mutableStateOf<Set<String>?>(null) }
     var folderMenu by remember { mutableStateOf<com.rajdeep.unidoc.core.model.Folder?>(null) }
+    var renameId by rememberSaveable { mutableStateOf<String?>(null) }
     androidx.compose.runtime.LaunchedEffect(viewModel) {
         viewModel.effects.collect { e ->
             when (e) {
@@ -114,6 +119,7 @@ fun ScannerHomeScreen(
                 onMergeSelected = viewModel::merge,
                 onMoveSelected = { moveIds = it },
                 onDeleteSelected = viewModel::delete,
+                onRenameSelected = { renameId = it },
                 onFolderLongPress = { folderMenu = it }
             ),
             contentPadding = contentPadding
@@ -132,6 +138,33 @@ fun ScannerHomeScreen(
                 moveIds = null
             },
             onDismiss = { moveIds = null }
+        )
+    }
+    renameId?.let { id ->
+        val current = state.documents.firstOrNull { it.id == id }?.title.orEmpty()
+        var title by rememberSaveable(id) { mutableStateOf(current) }
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { renameId = null },
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+            title = { androidx.compose.material3.Text("Rename") },
+            text = {
+                androidx.compose.material3.OutlinedTextField(
+                    title,
+                    { title = it },
+                    singleLine = true,
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = {
+                    viewModel.rename(id, title)
+                    renameId = null
+                }, enabled = title.isNotBlank()) { androidx.compose.material3.Text("Save") }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(onClick = { renameId = null }) { androidx.compose.material3.Text("Cancel") }
+            }
         )
     }
     folderMenu?.let { folder ->
@@ -158,6 +191,10 @@ fun ScannerHomeContent(
     val gridState = rememberLazyGridState()
     val docs = state.visibleDocuments
     val columns = if (state.layout == LibraryLayout.GRID) 2 else 1
+
+    // Selection actions take the navigation bar's slot (Photos/Files pattern) instead of hiding behind it.
+    HideBottomBar(state.selectionMode)
+    BackHandler(enabled = state.selectionMode) { onAction(ScannerHomeAction.ClearSelection) }
 
     Box(modifier.fillMaxSize()) {
         LazyVerticalGrid(
@@ -247,6 +284,7 @@ fun ScannerHomeContent(
                 onMove = { callbacks.onMoveSelected(state.selectedIds) },
                 onDelete = { confirmDelete = true },
                 mergeEnabled = state.selectedIds.size >= 2,
+                onRename = state.selectedIds.singleOrNull()?.let { id -> { callbacks.onRenameSelected(id) } },
                 modifier = Modifier
                     .padding(horizontal = Dimens.NavBarHorizontalMargin)
                     .padding(
@@ -338,7 +376,16 @@ private fun LazyGridScope.readyContent(
             Modifier.fillMaxWidth().padding(end = Dimens.SpaceM),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            SectionHeader(if (state.query.isBlank()) "Recent" else "Results", Modifier.weight(1f))
+            val folderName = state.folders.firstOrNull { it.id == state.selectedFolderId }?.name
+            SectionHeader(
+                when {
+                    state.query.isNotBlank() -> "Results"
+                    folderName != null -> folderName
+                    state.sort == SortOrder.RECENT -> "Recent"
+                    else -> "All documents"
+                },
+                Modifier.weight(1f)
+            )
             IconButtonSurface(
                 Icons.AutoMirrored.Rounded.Sort,
                 "Sort",
@@ -361,14 +408,19 @@ private fun LazyGridScope.readyContent(
                 Modifier.fillMaxWidth().padding(Dimens.SpaceXxl),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                val emptyFolder = state.query.isBlank() && state.selectedFolderId != null
                 Text(
-                    "No matches",
+                    if (emptyFolder) "This folder is empty" else "No matches",
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(Modifier.height(4.dp))
                 Text(
-                    "Try another name or words inside the document.",
+                    if (emptyFolder) {
+                        "Long-press documents and choose Move to put them here."
+                    } else {
+                        "Try another name or words inside the document."
+                    },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -376,7 +428,7 @@ private fun LazyGridScope.readyContent(
         }
         return
     }
-    items(docs, key = { it.id }) { doc ->
+    itemsIndexed(docs, key = { _, d -> d.id }) { index, doc ->
         val selected = doc.id in state.selectedIds
         val onClick = {
             if (state.selectionMode) {
@@ -395,7 +447,6 @@ private fun LazyGridScope.readyContent(
                 end = if (columns == 1) Dimens.Gutter else 0.dp
             )
         if (columns == 2) {
-            val index = docs.indexOf(doc)
             DocumentGridCard(
                 document = doc,
                 selected = selected,

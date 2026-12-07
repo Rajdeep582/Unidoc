@@ -56,6 +56,7 @@ import com.rajdeep.unidoc.feature.scanner.capture.navigation.captureScreen
 import com.rajdeep.unidoc.feature.scanner.capture.navigation.navigateToCapture
 import com.rajdeep.unidoc.feature.scanner.editor.navigation.ScanEditCallbacks
 import com.rajdeep.unidoc.feature.scanner.editor.navigation.navigateToCrop
+import com.rajdeep.unidoc.feature.scanner.editor.navigation.navigateToDocument
 import com.rajdeep.unidoc.feature.scanner.editor.navigation.navigateToPages
 import com.rajdeep.unidoc.feature.scanner.editor.navigation.navigateToReview
 import com.rajdeep.unidoc.feature.scanner.editor.navigation.scanEditScreens
@@ -147,6 +148,30 @@ fun UnidocNavHost(appState: UnidocAppState, contentPadding: PaddingValues, versi
     val pickFiles = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { importer.import(it) }
     val photos = { pickPhotos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
 
+    // Files shared to Unidoc from other apps: let the user pick a tool (or the scanner).
+    val incoming by com.rajdeep.unidoc.core.common.handoff.FileHandoff.incoming.collectAsStateWithLifecycle()
+    incoming?.let { inc ->
+        val scannable = inc.mimeTypes.all { it.startsWith("image/") || it == "application/pdf" } &&
+            !(inc.mimeTypes.size > 1 && inc.mimeTypes.any { it == "application/pdf" })
+        com.rajdeep.unidoc.feature.converter.hub.IncomingFilesSheet(
+            incoming = inc,
+            onTool = { tool ->
+                com.rajdeep.unidoc.core.common.handoff.FileHandoff.clearIncoming()
+                com.rajdeep.unidoc.core.common.handoff.FileHandoff.putForTool(tool.name, inc.uris)
+                nav.navigateToTool(tool)
+            },
+            onScanner = if (scannable) {
+                {
+                    com.rajdeep.unidoc.core.common.handoff.FileHandoff.clearIncoming()
+                    importer.import(inc.uris.map(android.net.Uri::parse))
+                }
+            } else {
+                null
+            },
+            onDismiss = com.rajdeep.unidoc.core.common.handoff.FileHandoff::clearIncoming
+        )
+    }
+
     Box(modifier) {
         NavHost(
             navController = nav,
@@ -165,7 +190,9 @@ fun UnidocNavHost(appState: UnidocAppState, contentPadding: PaddingValues, versi
                     onImportPhotos = photos,
                     onImportFiles = { pickFiles.launch(arrayOf("application/pdf", "image/*")) },
                     onOpenSettings = nav::navigateToSettings,
-                    onOpenDocument = { id -> nav.navigateToReview(id) }
+                    // A saved document opens in its viewer (share, export, text, rename…); Edit / a tap
+                    // on a page opens the editor.
+                    onOpenDocument = { id -> nav.navigateToDocument(id) }
                 )
             )
             converterHubScreen(
@@ -186,7 +213,7 @@ fun UnidocNavHost(appState: UnidocAppState, contentPadding: PaddingValues, versi
                     onBack = { nav.popBackStack() },
                     onOpenCrop = nav::navigateToCrop,
                     onOpenPages = nav::navigateToPages,
-                    onOpenEditor = { id -> nav.navigateToReview(id) },
+                    onOpenEditor = { id, page -> nav.navigateToReview(id, page = page) },
                     onExport = { id -> appState.requestExport(id, quickShare = false) },
                     onShare = { id -> appState.requestExport(id, quickShare = true) },
                     onAddFromCamera = { id -> nav.navigateToCapture(sessionId = id) },
@@ -194,10 +221,11 @@ fun UnidocNavHost(appState: UnidocAppState, contentPadding: PaddingValues, versi
                         addTarget.value = id
                         photos()
                     },
-                    onRetake = { id, page -> nav.navigateToCapture(sessionId = id, replacePageId = page) }
+                    onRetake = { id, page -> nav.navigateToCapture(sessionId = id, replacePageId = page) },
+                    onDocumentDeleted = { nav.popBackStack(ScannerHomeRoute, inclusive = false) }
                 )
             )
-            toolScreen(onBack = nav::popBackStack)
+            toolScreen(onBack = nav::popBackStack, onOpenTool = { tool -> nav.navigateToTool(tool) })
             settingsScreen(
                 versionName = versionName,
                 onBack = nav::popBackStack,

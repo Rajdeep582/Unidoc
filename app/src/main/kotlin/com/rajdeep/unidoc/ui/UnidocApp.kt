@@ -24,6 +24,8 @@ import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -33,6 +35,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import com.rajdeep.unidoc.core.ui.brand.LocalBackdropPhase
 import com.rajdeep.unidoc.core.ui.brand.rememberBackdropPhase
+import com.rajdeep.unidoc.core.ui.components.LocalBottomBarHidden
 import com.rajdeep.unidoc.core.ui.components.UnidocNavItem
 import com.rajdeep.unidoc.core.ui.components.UnidocNavigationBar
 import com.rajdeep.unidoc.core.ui.motion.UnidocMotion
@@ -46,6 +49,8 @@ const val NAV_BAR_TEST_TAG = "unidoc:navbar"
 fun UnidocApp(modifier: Modifier = Modifier, appState: UnidocAppState = rememberUnidocAppState(), versionName: String = "") {
     val background = MaterialTheme.colorScheme.background
     val currentTab = appState.currentTopLevelDestination
+    val bottomBarHidden = remember { mutableStateOf(false) }
+    val showNavBar = currentTab != null && !bottomBarHidden.value
     val systemBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val contentPadding = PaddingValues(
         bottom = systemBottom + Dimens.NavBarHeight + Dimens.NavBarBottomMargin * 2
@@ -57,14 +62,17 @@ fun UnidocApp(modifier: Modifier = Modifier, appState: UnidocAppState = remember
             .background(background)
     ) {
         // Screens paint their own opaque surface (ScreenSurface); they share this drift phase.
-        CompositionLocalProvider(LocalBackdropPhase provides rememberBackdropPhase()) {
+        CompositionLocalProvider(
+            LocalBackdropPhase provides rememberBackdropPhase(),
+            LocalBottomBarHidden provides bottomBarHidden
+        ) {
             UnidocNavHost(appState = appState, contentPadding = contentPadding, versionName = versionName)
         }
 
         // Soft fade so content dissolves under the floating bar instead of hard-clipping. Only on the
         // two tab screens: elsewhere it sat over editor tools and Convert buttons and dimmed them.
         AnimatedVisibility(
-            visible = currentTab != null,
+            visible = showNavBar,
             modifier = Modifier.align(Alignment.BottomCenter),
             enter = fadeIn(tween(200)),
             exit = fadeOut(tween(120))
@@ -108,7 +116,7 @@ fun UnidocApp(modifier: Modifier = Modifier, appState: UnidocAppState = remember
         }
 
         AnimatedVisibility(
-            visible = currentTab != null,
+            visible = showNavBar,
             modifier = Modifier.align(Alignment.BottomCenter),
             // Timed with page transitions (no spring overshoot lingering after the page has changed).
             enter = slideInVertically(tween(260, easing = UnidocMotion.EmphasizedDecelerate)) { it / 2 } + fadeIn(tween(200)),

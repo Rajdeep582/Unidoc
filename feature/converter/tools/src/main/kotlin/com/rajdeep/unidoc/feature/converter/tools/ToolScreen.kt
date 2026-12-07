@@ -81,7 +81,7 @@ import com.rajdeep.unidoc.feature.converter.tools.preview.ProvidePdfPreviews
 import kotlin.math.roundToInt
 
 @Composable
-fun ToolRouteScreen(onBack: () -> Unit, viewModel: ToolViewModel = hiltViewModel()) {
+fun ToolRouteScreen(onBack: () -> Unit, onOpenTool: (ToolId) -> Unit = {}, viewModel: ToolViewModel = hiltViewModel()) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val mimes = state.tool.input.mimeTypes.toTypedArray()
@@ -120,7 +120,11 @@ fun ToolRouteScreen(onBack: () -> Unit, viewModel: ToolViewModel = hiltViewModel
                 }
                 context.startSafely(Intent.createChooser(intent, outs.first().name))
             },
-            onSave = { outs -> if (outs.size == 1) saveFile.launch(outs[0].name) else saveFolder.launch(null) }
+            onSave = { outs -> if (outs.size == 1) saveFile.launch(outs[0].name) else saveFolder.launch(null) },
+            onContinue = { next, outs ->
+                com.rajdeep.unidoc.core.common.handoff.FileHandoff.putForTool(next.name, outs.map { it.uri })
+                onOpenTool(next)
+            }
         )
     }
 }
@@ -153,7 +157,8 @@ fun ToolScreen(
     onOpen: (ToolOutput) -> Unit = {},
     onSave: (List<ToolOutput>) -> Unit = {},
     onShare: (List<ToolOutput>) -> Unit = {},
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onContinue: (ToolId, List<ToolOutput>) -> Unit = { _, _ -> }
 ) {
     val p = state.tool.presentation()
     Column(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
@@ -170,7 +175,7 @@ fun ToolScreen(
                     ProcessingStep(it, state.tool) { onAction(ToolAction.Cancel) }
                 }
                 ToolStep.Done::class -> (state.step as? ToolStep.Done)?.let {
-                    DoneStep(it, onOpen, onShare, onSave) { onAction(ToolAction.Reset) }
+                    DoneStep(it, state.tool, onOpen, onShare, onSave, onContinue) { onAction(ToolAction.Reset) }
                 }
                 else -> (state.step as? ToolStep.Error)?.let { err ->
                     Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -292,9 +297,11 @@ private fun ProcessingStep(step: ToolStep.Processing, tool: ToolId, onCancel: ()
 @Composable
 private fun DoneStep(
     step: ToolStep.Done,
+    tool: ToolId,
     onOpen: (ToolOutput) -> Unit,
     onShare: (List<ToolOutput>) -> Unit,
     onSave: (List<ToolOutput>) -> Unit,
+    onContinue: (ToolId, List<ToolOutput>) -> Unit,
     onAgain: () -> Unit
 ) {
     val colors = UnidocTheme.colors
@@ -388,12 +395,69 @@ private fun DoneStep(
                 Text(if (step.outputs.size > 1) "Save to folder…" else "Save to…")
             }
         }
+        // Chain the result straight into the next job, like desktop PDF suites do.
+        val next = remember(step.outputs, tool) { continueWith(tool, step.outputs) }
+        if (next.isNotEmpty()) {
+            Spacer(Modifier.height(Dimens.SpaceXl))
+            Text(
+                "Continue with",
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(Dimens.SpaceS))
+            androidx.compose.foundation.layout.FlowRow(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceS),
+                verticalArrangement = Arrangement.spacedBy(Dimens.SpaceS)
+            ) {
+                next.forEach { t ->
+                    val pt = t.presentation()
+                    com.rajdeep.unidoc.core.ui.components.UnidocChip(pt.title, false, {
+                        onContinue(t, step.outputs)
+                    }, leadingIcon = pt.icon)
+                }
+            }
+        }
         TextButton(onClick = onAgain, modifier = Modifier.padding(top = Dimens.SpaceS)) {
             Icon(Icons.Rounded.Replay, null, Modifier.size(18.dp))
             Spacer(Modifier.size(6.dp))
             Text("Process another")
         }
     }
+}
+
+/**
+ * Sensible next steps for a result: tools that take its file type, most useful first, never the
+ * tool that just ran. Only for single-file outputs or batches the next tool can take.
+ */
+internal fun continueWith(done: ToolId, outputs: List<ToolOutput>): List<ToolId> {
+    if (outputs.isEmpty() || outputs.any { it.fileCount > 1 }) return emptyList()
+    val mimes = outputs.map { it.mimeType }.distinct()
+    if (mimes.size != 1) return emptyList()
+    val order = when (mimes[0]) {
+        "application/pdf" -> listOf(
+            ToolId.COMPRESS_PDF,
+            ToolId.SIGN_PDF,
+            ToolId.PROTECT_PDF,
+            ToolId.PAGE_NUMBERS,
+            ToolId.WATERMARK,
+            ToolId.ORGANIZE_PDF,
+            ToolId.MERGE_PDF,
+            ToolId.PDF_TO_WORD,
+            ToolId.PDF_TO_IMAGE,
+            ToolId.OCR_PDF
+        )
+        "image/jpeg", "image/png", "image/webp" -> listOf(
+            ToolId.IMAGE_TO_PDF,
+            ToolId.IMAGE_COMPRESS,
+            ToolId.IMAGE_CONVERT,
+            ToolId.IMAGE_TO_TEXT
+        )
+        "text/plain" -> listOf(ToolId.TEXT_TO_PDF)
+        else -> emptyList()
+    }
+    return order.filter { it != done && outputs.size <= it.maxFiles && (it.minFiles <= outputs.size || it == ToolId.MERGE_PDF) }.take(6)
 }
 
 object SampleTool {

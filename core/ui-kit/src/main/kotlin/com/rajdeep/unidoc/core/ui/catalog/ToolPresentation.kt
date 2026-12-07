@@ -44,16 +44,16 @@ data class CategoryPresentation(val title: String, val accent: List<Color>)
 
 /** Harmonious accent pairs per category, all within the calm indigo–cyan family plus warm accents. */
 fun ToolCategory.presentation(): CategoryPresentation = when (this) {
-    ToolCategory.ORGANIZE -> CategoryPresentation("Organize", listOf(Color(0xFF4A5B2C), Color(0xFF6E8443)))
-    ToolCategory.OPTIMIZE -> CategoryPresentation("Optimize", listOf(Color(0xFF5E7A3A), Color(0xFF8FA65A)))
-    ToolCategory.CONVERT_TO_PDF -> CategoryPresentation("Convert to PDF", listOf(Color(0xFF7D7438), Color(0xFFA39556)))
+    ToolCategory.ORGANIZE -> CategoryPresentation("Organize", listOf(Color(0xFF2350E8), Color(0xFF4F86FF)))
+    ToolCategory.OPTIMIZE -> CategoryPresentation("Optimize", listOf(Color(0xFF0087B8), Color(0xFF22C1EA)))
+    ToolCategory.CONVERT_TO_PDF -> CategoryPresentation("Convert to PDF", listOf(Color(0xFF5A3FE0), Color(0xFF8C6DFF)))
     ToolCategory.CONVERT_FROM_PDF -> CategoryPresentation(
         "Convert from PDF",
-        listOf(Color(0xFF46623F), Color(0xFF7E9A6B))
+        listOf(Color(0xFF00897B), Color(0xFF2CC3A6))
     )
-    ToolCategory.EDIT -> CategoryPresentation("Edit", listOf(Color(0xFF6B6A33), Color(0xFF9A9A55)))
-    ToolCategory.SECURITY -> CategoryPresentation("Security", listOf(Color(0xFF3F4A35), Color(0xFF66745A)))
-    ToolCategory.EXTRAS -> CategoryPresentation("Extras", listOf(Color(0xFF8A7A3E), Color(0xFFB4A15E)))
+    ToolCategory.EDIT -> CategoryPresentation("Edit", listOf(Color(0xFFDB6A12), Color(0xFFF7A23B)))
+    ToolCategory.SECURITY -> CategoryPresentation("Security", listOf(Color(0xFF263872), Color(0xFF4A62B0)))
+    ToolCategory.EXTRAS -> CategoryPresentation("Extras", listOf(Color(0xFFC2307A), Color(0xFFEC5FA6)))
 }
 
 fun ToolId.presentation(): ToolPresentation = when (this) {

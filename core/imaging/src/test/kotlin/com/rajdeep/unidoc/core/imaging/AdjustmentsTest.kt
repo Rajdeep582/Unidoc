@@ -42,4 +42,31 @@ class AdjustmentsTest {
         // Header band moves when tilted; content stays mostly white-ish paper.
         assertTrue(mean(tilted) > 180)
     }
+
+    @Test
+    fun saturationKeepsGreysNeutral() {
+        val img = Mat(40, 80, CvType.CV_8UC3, Scalar(200.0, 200.0, 200.0))
+        Mat(img, Rect(40, 0, 40, 40)).setTo(Scalar(60.0, 90.0, 200.0)) // reddish block
+        val out = ImageFilters.adjust(img, 0f, 0f, 0.8f, 0f)
+        val grey = Core.mean(out.submat(Rect(0, 0, 40, 40))).`val`
+        assertEquals("grey stays neutral", grey[0], grey[2], 1.5)
+        val red = Core.mean(out.submat(Rect(40, 0, 40, 40))).`val`
+        assertTrue("colour gets richer (${red.toList()})", red[2] - red[0] > 140 - 1)
+    }
+
+    @Test
+    fun blackWhiteSlidersChangeStrokeWeightNotGreyLevels() {
+        // Camera-soft edges (a phone photo is never pixel-sharp): stroke weight follows the threshold.
+        val page = Fixtures.blur(Fixtures.page(620, 877), 1.6)
+        fun ink(m: Mat): Int = (m.total() - Core.countNonZero(m)).toInt()
+        val normal = ImageFilters.blackWhite(page)
+        val lighter = ImageFilters.blackWhite(page, brightness = 0.8f)
+        val darker = ImageFilters.blackWhite(page, brightness = -0.8f)
+        // Still pure 1-bit (no grey from "brightness").
+        val mid = Mat()
+        Core.inRange(lighter, Scalar(1.0), Scalar(254.0), mid)
+        assertEquals(0, Core.countNonZero(mid))
+        assertTrue("lighter = less ink (${ink(lighter)} vs ${ink(normal)})", ink(lighter) < ink(normal))
+        assertTrue("darker = more ink (${ink(darker)} vs ${ink(normal)})", ink(darker) > ink(normal))
+    }
 }

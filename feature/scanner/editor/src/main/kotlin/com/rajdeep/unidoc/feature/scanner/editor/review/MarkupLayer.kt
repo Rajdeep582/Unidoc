@@ -73,6 +73,25 @@ fun MarkupLayer(
         }
     }
 
+    val change by rememberUpdatedState(onChange)
+    // A text / signature being moved: shown at its new place locally and saved once on release
+    // (saving every move event would make it trail the finger).
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+
+    fun ink(points: List<Float>) = InkAnnotation(
+        id = UUID.randomUUID().toString(),
+        tool = if (tool == AnnotateTool.PEN) InkTool.PEN else InkTool.HIGHLIGHT,
+        color = color,
+        width = if (tool == AnnotateTool.PEN) MarkupMetrics.pen(strokeValue) else MarkupMetrics.highlight(strokeValue),
+        points = points
+    )
+
+    fun moved(a: PageAnnotation, d: Offset): PageAnnotation = when (a) {
+        is TextAnnotation -> a.copy(x = (a.x + d.x).coerceIn(0f, 0.98f), y = (a.y + d.y).coerceIn(0f, 0.98f))
+        is SignatureAnnotation -> a.copy(x = (a.x + d.x).coerceIn(-0.2f, 1f), y = (a.y + d.y).coerceIn(-0.2f, 1f))
+        else -> a
+    }
+
     val gestures = if (tool == null) {
         Modifier
     } else {
@@ -82,7 +101,9 @@ fun MarkupLayer(
                     val w = size.width.toFloat()
                     val h = size.height.toFloat()
                     when (tool) {
-                        AnnotateTool.ERASER -> hit(current, p, w, h)?.let { target -> onChange(current.filterNot { it.id == target.id }) }
+                        // A tap with the pen leaves a dot (full stops, ticks, bullet marks).
+                        AnnotateTool.PEN, AnnotateTool.HIGHLIGHT -> change(current + ink(listOf(p.x / w, p.y / h)))
+                        AnnotateTool.ERASER -> hit(current, p, w, h)?.let { target -> change(current.filterNot { it.id == target.id }) }
                         AnnotateTool.TEXT -> if (hit(current, p, w, h) !is TextAnnotation) onTextRequest(p.x / w, p.y / h)
                         AnnotateTool.SIGNATURE -> if (hit(current, p, w, h) !is SignatureAnnotation) onSignatureRequest(p.x / w, p.y / h)
                         else -> Unit
@@ -90,10 +111,12 @@ fun MarkupLayer(
                 }
             }
             .pointerInput(tool, color, strokeValue) {
+                var erased = current
                 detectDragGestures(
                     onDragStart = { p ->
                         val w = size.width.toFloat()
                         val h = size.height.toFloat()
+                        dragOffset = Offset.Zero
                         when (tool) {
                             AnnotateTool.PEN, AnnotateTool.HIGHLIGHT -> {
                                 inProgress.clear()
@@ -101,66 +124,57 @@ fun MarkupLayer(
                             }
                             AnnotateTool.TEXT, AnnotateTool.SIGNATURE -> dragTarget = hit(current, p, w, h)
                                 ?.takeIf { it is TextAnnotation || it is SignatureAnnotation }?.id
-                            AnnotateTool.ERASER -> hit(current, p, w, h)?.let { target ->
-                                onChange(current.filterNot { it.id == target.id })
+                            AnnotateTool.ERASER -> {
+                                erased = current
+                                hit(erased, p, w, h)?.let { target ->
+                                    erased = erased.filterNot { it.id == target.id }
+                                    change(erased)
+                                }
                             }
                             else -> Unit
                         }
                     },
                     onDragEnd = {
-                        if ((tool == AnnotateTool.PEN || tool == AnnotateTool.HIGHLIGHT) && inProgress.size >= 4) {
-                            val ink = InkAnnotation(
-                                id = UUID.randomUUID().toString(),
-                                tool = if (tool == AnnotateTool.PEN) InkTool.PEN else InkTool.HIGHLIGHT,
-                                color = color,
-                                width = if (tool ==
-                                    AnnotateTool.PEN
-                                ) {
-                                    MarkupMetrics.pen(strokeValue)
-                                } else {
-                                    MarkupMetrics.highlight(strokeValue)
-                                },
-                                points = inProgress.toList()
-                            )
-                            onChange(current + ink)
+                        if ((tool == AnnotateTool.PEN || tool == AnnotateTool.HIGHLIGHT) && inProgress.size >= 2) {
+                            change(current + ink(inProgress.toList()))
+                        }
+                        dragTarget?.let { id ->
+                            val d = dragOffset
+                            if (d != Offset.Zero) change(current.map { if (it.id == id) moved(it, d) else it })
                         }
                         inProgress.clear()
                         dragTarget = null
+                        dragOffset = Offset.Zero
+                    },
+                    // A second finger (zoom) or the system took over: drop the half-made stroke.
+                    onDragCancel = {
+                        inProgress.clear()
+                        dragTarget = null
+                        dragOffset = Offset.Zero
                     }
-                ) { change, amount ->
-                    change.consume()
+                ) { event, amount ->
+                    event.consume()
                     val w = size.width.toFloat()
                     val h = size.height.toFloat()
                     when (tool) {
-                        AnnotateTool.PEN, AnnotateTool.HIGHLIGHT -> inProgress.addAll(listOf(change.position.x / w, change.position.y / h))
-                        AnnotateTool.ERASER -> hit(current, change.position, w, h)?.let { target ->
-                            onChange(
-                                current.filterNot {
-                                    it.id ==
-                                        target.id
-                                }
-                            )
+                        AnnotateTool.PEN, AnnotateTool.HIGHLIGHT -> {
+                            // Include the batched in-between samples: fast strokes stay round, not polygonal.
+                            fun add(x: Float, y: Float) {
+                                val n = inProgress.size
+                                // Skip sub-pixel steps (keeps saved strokes small without losing shape).
+                                if (n >= 2 && hypot((x - inProgress[n - 2]) * w, (y - inProgress[n - 1]) * h) < 1.5f) return
+                                inProgress.addAll(listOf(x, y))
+                            }
+                            event.historical.forEach { add(it.position.x / w, it.position.y / h) }
+                            add(event.position.x / w, event.position.y / h)
                         }
-                        AnnotateTool.TEXT, AnnotateTool.SIGNATURE -> dragTarget?.let { id ->
-                            onChange(
-                                current.map { a ->
-                                    when {
-                                        a.id != id -> a
-                                        a is TextAnnotation -> a.copy(
-                                            x = (a.x + amount.x / w).coerceIn(0f, 0.98f),
-                                            y = (a.y + amount.y / h).coerceIn(0f, 0.98f)
-                                        )
-                                        a is SignatureAnnotation -> a.copy(
-                                            x = (a.x + amount.x / w).coerceIn(-0.2f, 1f),
-                                            y = (
-                                                a.y +
-                                                    amount.y / h
-                                                ).coerceIn(-0.2f, 1f)
-                                        )
-                                        else -> a
-                                    }
-                                }
-                            )
+                        // Sweep-erase: everything the finger passes over goes, saved as it happens.
+                        AnnotateTool.ERASER -> hit(erased, event.position, w, h)?.let { target ->
+                            erased = erased.filterNot { it.id == target.id }
+                            change(erased)
+                        }
+                        AnnotateTool.TEXT, AnnotateTool.SIGNATURE -> if (dragTarget != null) {
+                            dragOffset += Offset(amount.x / w, amount.y / h)
                         }
                         else -> Unit
                     }
@@ -169,19 +183,12 @@ fun MarkupLayer(
     }
 
     Canvas(modifier.then(gestures)) {
+        val shown = dragTarget?.let { id -> annotations.map { if (it.id == id) moved(it, dragOffset) else it } } ?: annotations
         val live = if (inProgress.size >= 2 && (tool == AnnotateTool.PEN || tool == AnnotateTool.HIGHLIGHT)) {
-            listOf(
-                InkAnnotation(
-                    "live",
-                    if (tool == AnnotateTool.PEN) InkTool.PEN else InkTool.HIGHLIGHT,
-                    color,
-                    if (tool == AnnotateTool.PEN) MarkupMetrics.pen(strokeValue) else MarkupMetrics.highlight(strokeValue),
-                    inProgress.toList()
-                )
-            )
+            listOf(ink(inProgress.toList()).copy(id = "live"))
         } else {
             emptyList()
         }
-        drawIntoCanvas { AnnotationRenderer.draw(it.nativeCanvas, size.width, size.height, annotations + live) }
+        drawIntoCanvas { AnnotationRenderer.draw(it.nativeCanvas, size.width, size.height, shown + live) }
     }
 }

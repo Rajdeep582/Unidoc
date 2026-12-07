@@ -15,4 +15,5 @@ dependencies {
     implementation(libs.camera.compose)
     implementation(libs.mlkit.barcode)
     implementation(libs.androidx.exifinterface)
+    implementation(libs.coil.compose)
 }

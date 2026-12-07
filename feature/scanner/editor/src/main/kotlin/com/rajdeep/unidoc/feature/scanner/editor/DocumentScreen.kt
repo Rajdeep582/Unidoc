@@ -57,7 +57,9 @@ data class DocumentCallbacks(
     val onEdit: () -> Unit = {},
     val onText: () -> Unit = {},
     val onRename: () -> Unit = {},
-    val onMore: () -> Unit = {}
+    val onMore: () -> Unit = {},
+    /** Tap on a page: open it in the editor. */
+    val onOpenPage: (Int) -> Unit = {}
 )
 
 /** Read view of a saved document: continuous pages + floating action dock. */
@@ -80,7 +82,7 @@ fun DocumentScreen(
     Box(modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         LazyColumn(
             state = listState,
-            contentPadding = PaddingValues(top = 120.dp, bottom = 140.dp, start = 32.dp, end = 32.dp),
+            contentPadding = PaddingValues(top = 120.dp, bottom = 140.dp, start = 14.dp, end = 14.dp),
             verticalArrangement = Arrangement.spacedBy(Dimens.SpaceXl),
             modifier = Modifier.fillMaxSize()
         ) {
@@ -95,7 +97,12 @@ fun DocumentScreen(
                 }
             }
             items((0 until document.pageCount).toList()) { index ->
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClickLabel = "Edit page ${index + 1}") { callbacks.onOpenPage(index) }
+                ) {
                     pageContent(index)
                     Text(
                         "${index + 1}",

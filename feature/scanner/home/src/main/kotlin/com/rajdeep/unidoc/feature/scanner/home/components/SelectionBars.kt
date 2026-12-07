@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.rounded.DriveFileMove
 import androidx.compose.material.icons.automirrored.rounded.MergeType
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.DriveFileRenameOutline
 import androidx.compose.material.icons.rounded.SelectAll
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Icon
@@ -26,7 +27,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
@@ -34,6 +38,7 @@ import androidx.compose.ui.unit.dp
 import com.rajdeep.unidoc.core.ui.components.IconButtonStyle
 import com.rajdeep.unidoc.core.ui.components.IconButtonSurface
 import com.rajdeep.unidoc.core.ui.theme.Dimens
+import com.rajdeep.unidoc.core.ui.theme.UnidocTheme
 
 @Composable
 fun SelectionTopBar(count: Int, onClose: () -> Unit, onSelectAll: () -> Unit, modifier: Modifier = Modifier) {
@@ -63,26 +68,46 @@ fun SelectionActionBar(
     onMove: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier,
-    mergeEnabled: Boolean = true
+    mergeEnabled: Boolean = true,
+    /** One document selected: Rename takes Merge's place (merging needs two). */
+    onRename: (() -> Unit)? = null
 ) {
     val scheme = MaterialTheme.colorScheme
+    val colors = UnidocTheme.colors
     val shape = RoundedCornerShape(28.dp)
+    val glow = colors.gradientMid
     Row(
         modifier = modifier
             .fillMaxWidth()
             .height(72.dp)
-            .shadow(20.dp, shape, ambientColor = Color.Black.copy(alpha = 0.25f))
+            // Soft brand glow around the bar (same recipe as the primary buttons) instead of a dark drop shadow.
+            .drawBehind {
+                val r = 28.dp.toPx()
+                for (i in 1..4) {
+                    val grow = i * 3.dp.toPx()
+                    drawRoundRect(
+                        color = glow.copy(alpha = (if (colors.isDark) 0.11f else 0.08f) - i * 0.018f),
+                        topLeft = Offset(-grow, -grow + 2.dp.toPx()),
+                        size = Size(size.width + grow * 2, size.height + grow * 2),
+                        cornerRadius = CornerRadius(r + grow)
+                    )
+                }
+            }
             .clip(shape)
-            .background(scheme.inverseSurface)
-            .border(1.dp, scheme.outlineVariant.copy(alpha = 0.3f), shape)
+            .background(scheme.surfaceContainerHigh)
+            .border(1.dp, glow.copy(alpha = if (colors.isDark) 0.45f else 0.35f), shape)
             .padding(horizontal = Dimens.SpaceS),
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically
     ) {
         BarAction(Icons.Rounded.Share, "Share", onShare)
-        BarAction(Icons.AutoMirrored.Rounded.MergeType, "Merge", onMerge, enabled = mergeEnabled)
+        if (onRename != null) {
+            BarAction(Icons.Rounded.DriveFileRenameOutline, "Rename", onRename)
+        } else {
+            BarAction(Icons.AutoMirrored.Rounded.MergeType, "Merge", onMerge, enabled = mergeEnabled)
+        }
         BarAction(Icons.AutoMirrored.Rounded.DriveFileMove, "Move", onMove)
-        BarAction(Icons.Rounded.DeleteOutline, "Delete", onDelete, tint = Color(0xFFFF8A95))
+        BarAction(Icons.Rounded.DeleteOutline, "Delete", onDelete, tint = MaterialTheme.colorScheme.error)
     }
 }
 
@@ -92,7 +117,7 @@ private fun BarAction(
     label: String,
     onClick: () -> Unit,
     enabled: Boolean = true,
-    tint: Color = MaterialTheme.colorScheme.inverseOnSurface
+    tint: Color = MaterialTheme.colorScheme.primary
 ) {
     val color = if (enabled) tint else tint.copy(alpha = 0.35f)
     Column(
@@ -102,7 +127,11 @@ private fun BarAction(
             .padding(horizontal = Dimens.SpaceM, vertical = Dimens.SpaceS),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Icon(icon, null, tint = color, modifier = Modifier.size(22.dp))
-        Text(label, style = MaterialTheme.typography.labelMedium, color = color)
+        Icon(icon, null, tint = color, modifier = Modifier.size(24.dp))
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = if (enabled) MaterialTheme.colorScheme.onSurface else color
+        )
     }
 }

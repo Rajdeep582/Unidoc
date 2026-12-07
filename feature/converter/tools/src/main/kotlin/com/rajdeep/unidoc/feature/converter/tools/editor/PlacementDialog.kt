@@ -120,7 +120,7 @@ fun PlacementDialog(uri: String, info: PdfInfo, stamp: Stamp, initial: Placement
                         .offset { IntOffset(left.roundToInt(), top.roundToInt()) }
                         .size(with(density) { boxW.toDp() }, with(density) { boxH.toDp() })
                         .border(1.5.dp, colors.brandBrush, RoundedCornerShape(6.dp))
-                        .background(Color(0x125A6E36), RoundedCornerShape(6.dp))
+                        .background(Color(0x122952E3), RoundedCornerShape(6.dp))
                         .pointerInput(page) {
                             detectDragGestures(onDragStart = { haptics.tick() }) { change, drag ->
                                 change.consume()
@@ -132,7 +132,7 @@ fun PlacementDialog(uri: String, info: PdfInfo, stamp: Stamp, initial: Placement
                 ) {
                     when (stamp) {
                         is Stamp.Signature -> Canvas(Modifier.fillMaxSize().padding(2.dp)) {
-                            drawSignature(stamp.strokes, Rect(0f, 0f, size.width, size.height), Color(0xFF1E2A12))
+                            drawSignature(stamp.strokes, Rect(0f, 0f, size.width, size.height), Color(0xFF14203D))
                         }
                         is Stamp.Label -> Text(
                             stamp.text,

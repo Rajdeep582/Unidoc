@@ -7,8 +7,11 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.rajdeep.unidoc.core.model.FlashMode
+import com.rajdeep.unidoc.core.model.LibraryLayout
 import com.rajdeep.unidoc.core.model.OcrLanguage
 import com.rajdeep.unidoc.core.model.QualityPreset
+import com.rajdeep.unidoc.core.model.SortOrder
 import com.rajdeep.unidoc.core.model.ThemeMode
 import com.rajdeep.unidoc.core.model.UserSettings
 import java.io.IOException
@@ -35,6 +38,17 @@ internal class DataStoreSettingsRepository @Inject constructor(private val dataS
 
     override suspend fun setAutoCapture(enabled: Boolean) = put(Keys.AUTO_CAPTURE, enabled)
 
+    override suspend fun setCaptureFlash(mode: FlashMode) = put(Keys.CAPTURE_FLASH, mode.name)
+
+    override suspend fun setBatchCapture(enabled: Boolean) = put(Keys.BATCH_CAPTURE, enabled)
+
+    override suspend fun setLibraryView(sort: SortOrder, layout: LibraryLayout) {
+        dataStore.edit {
+            it[Keys.LIBRARY_SORT] = sort.name
+            it[Keys.LIBRARY_LAYOUT] = layout.name
+        }
+    }
+
     override suspend fun setOcrLanguages(languages: Set<OcrLanguage>) =
         put(Keys.OCR_LANGUAGES, (languages + OcrLanguage.ENGLISH).map { it.name }.toSet())
 
@@ -56,6 +70,10 @@ internal class DataStoreSettingsRepository @Inject constructor(private val dataS
             hapticsEnabled = prefs[Keys.HAPTICS] ?: d.hapticsEnabled,
             defaultQuality = prefs[Keys.QUALITY].toEnum(d.defaultQuality),
             autoCapture = prefs[Keys.AUTO_CAPTURE] ?: d.autoCapture,
+            captureFlash = prefs[Keys.CAPTURE_FLASH].toEnum(d.captureFlash),
+            batchCapture = prefs[Keys.BATCH_CAPTURE] ?: d.batchCapture,
+            librarySort = prefs[Keys.LIBRARY_SORT].toEnum(d.librarySort),
+            libraryLayout = prefs[Keys.LIBRARY_LAYOUT].toEnum(d.libraryLayout),
             ocrLanguages = prefs[Keys.OCR_LANGUAGES]
                 ?.mapNotNull { name -> OcrLanguage.entries.firstOrNull { it.name == name } }
                 ?.filter { com.rajdeep.unidoc.core.model.Features.CLOUD || it.engine != com.rajdeep.unidoc.core.model.OcrEngine.CLOUD }
@@ -77,6 +95,10 @@ internal class DataStoreSettingsRepository @Inject constructor(private val dataS
         val HAPTICS = booleanPreferencesKey("haptics_enabled")
         val QUALITY = stringPreferencesKey("default_quality")
         val AUTO_CAPTURE = booleanPreferencesKey("auto_capture")
+        val CAPTURE_FLASH = stringPreferencesKey("capture_flash")
+        val BATCH_CAPTURE = booleanPreferencesKey("batch_capture")
+        val LIBRARY_SORT = stringPreferencesKey("library_sort")
+        val LIBRARY_LAYOUT = stringPreferencesKey("library_layout")
         val OCR_LANGUAGES = stringSetPreferencesKey("ocr_languages")
         val CLOUD_ENABLED = booleanPreferencesKey("cloud_enabled")
         val CLOUD_URL = stringPreferencesKey("cloud_server_url")

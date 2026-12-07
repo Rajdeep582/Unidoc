@@ -81,7 +81,7 @@ class ReleaseAssetsTest {
             h.toFloat(),
             Paint().apply {
                 shader =
-                    LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), 0xFF1C2416.toInt(), 0xFF3E5230.toInt(), Shader.TileMode.CLAMP)
+                    LinearGradient(0f, 0f, w.toFloat(), h.toFloat(), 0xFF070C1F.toInt(), 0xFF16308F.toInt(), Shader.TileMode.CLAMP)
             }
         )
         c.drawCircle(
@@ -90,7 +90,7 @@ class ReleaseAssetsTest {
             420f,
             Paint().apply {
                 shader =
-                    RadialGradient(860f, 60f, 420f, 0x55A7BF7E, 0x00A7BF7E, Shader.TileMode.CLAMP)
+                    RadialGradient(860f, 60f, 420f, 0x5514C4F0, 0x0014C4F0, Shader.TileMode.CLAMP)
             }
         )
         val ic = icon(300)
@@ -100,13 +100,13 @@ class ReleaseAssetsTest {
         c.drawBitmap(ic, 70f, 100f, null)
         c.restore()
         val title = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFF4F6EE.toInt()
+            color = 0xFFF2F5FF.toInt()
             textSize = 92f
             typeface =
                 Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         }
         val sub = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = 0xFFCBD5BA.toInt()
+            color = 0xFFB9CCFF.toInt()
             textSize = 36f
             typeface = Typeface.SANS_SERIF
         }
@@ -135,10 +135,10 @@ class ReleaseAssetsTest {
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>$title</title>
         <style>
-          body{font:16px/1.65 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:760px;margin:0 auto;padding:32px 20px;color:#1f2a17;background:#fbfcf7}
-          h1{font-size:2rem;margin:0 0 4px}h2{font-size:1.15rem;margin:28px 0 6px;color:#3e5230}
-          .meta{color:#6b7560;font-size:.9rem}.lead{font-size:1.05rem}a{color:#4f6a35}
-          @media (prefers-color-scheme:dark){body{background:#141a10;color:#e6ecdc}h2{color:#a7bf7e}a{color:#b9d08f}.meta{color:#9aa58d}}
+          body{font:16px/1.65 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;max-width:760px;margin:0 auto;padding:32px 20px;color:#141a2b;background:#f6f8fd}
+          h1{font-size:2rem;margin:0 0 4px}h2{font-size:1.15rem;margin:28px 0 6px;color:#1d3bc0}
+          .meta{color:#5a6478;font-size:.9rem}.lead{font-size:1.05rem}a{color:#2952e3}
+          @media (prefers-color-scheme:dark){body{background:#080c16;color:#e2e7f4}h2{color:#8ea8ff}a{color:#6adcf7}.meta{color:#a9b2c6}}
         </style></head><body>
         $body
         </body></html>

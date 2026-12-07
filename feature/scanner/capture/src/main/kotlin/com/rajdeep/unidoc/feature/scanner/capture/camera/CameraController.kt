@@ -14,6 +14,7 @@ import androidx.camera.core.resolutionselector.ResolutionSelector
 import androidx.camera.core.resolutionselector.ResolutionStrategy
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.lifecycle.awaitInstance
+import androidx.core.content.ContextCompat
 import androidx.exifinterface.media.ExifInterface
 import androidx.lifecycle.LifecycleOwner
 import com.rajdeep.unidoc.core.model.FlashMode
@@ -47,6 +48,9 @@ class CameraController(private val context: Context) {
         .build()
         .also { it.setSurfaceProvider { request -> _surfaceRequest.value = request } }
 
+    // Colour frames (CameraX converts with libyuv, ~2 ms): a white page on an equally bright but
+    // coloured desk has no brightness edge, only a colour one, and was invisible to a luma-only
+    // live detector — so auto-capture never fired there.
     private val analysis = ImageAnalysis.Builder()
         .setResolutionSelector(
             ResolutionSelector.Builder()
@@ -55,7 +59,7 @@ class CameraController(private val context: Context) {
                 .build()
         )
         .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+        .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
         .build()
 
     private val capture = ImageCapture.Builder()
@@ -77,6 +81,49 @@ class CameraController(private val context: Context) {
     }
 
     val hasFlash: Boolean get() = camera?.cameraInfo?.hasFlashUnit() == true
+
+    /** Zoom range of the bound camera (1..1 until bound). Capped at 4×: beyond that a page loses too much detail. */
+    val zoomRange: ClosedFloatingPointRange<Float>
+        get() {
+            val z = camera?.cameraInfo?.zoomState?.value ?: return 1f..1f
+            return z.minZoomRatio.coerceAtLeast(1f)..minOf(z.maxZoomRatio, 4f).coerceAtLeast(1f)
+        }
+
+    fun setZoom(ratio: Float) {
+        val control = camera?.cameraControl ?: return
+        val range = zoomRange
+        runCatching { control.setZoomRatio(ratio.coerceIn(range.start, range.endInclusive)) }
+    }
+
+    /**
+     * Focuses and meters on the page: [x], [y] are normalized to the upright analysis frame and
+     * [rotationDegrees] is that frame's rotation from the sensor buffer. Continuous AF/AE weight the
+     * whole scene, so a page on a dark desk can come out soft or with blown-out paper; pointing both
+     * at the page fixes that. Auto-cancels so the camera goes back to continuous mode.
+     */
+    fun focusOn(x: Float, y: Float, rotationDegrees: Int, onDone: (Boolean) -> Unit = {}) {
+        val control = camera?.cameraControl ?: return onDone(false)
+        // Undo the upright rotation: sensor-buffer coordinates are what the factory expects.
+        val (sx, sy) = when (((rotationDegrees % 360) + 360) % 360) {
+            90 -> y to 1f - x
+            180 -> 1f - x to 1f - y
+            270 -> 1f - y to x
+            else -> x to y
+        }
+        val point = androidx.camera.core.SurfaceOrientedMeteringPointFactory(1f, 1f, analysis)
+            .createPoint(sx.coerceIn(0f, 1f), sy.coerceIn(0f, 1f), 0.3f)
+        val action = androidx.camera.core.FocusMeteringAction.Builder(
+            point,
+            androidx.camera.core.FocusMeteringAction.FLAG_AF or androidx.camera.core.FocusMeteringAction.FLAG_AE
+        ).setAutoCancelDuration(4, java.util.concurrent.TimeUnit.SECONDS).build()
+        runCatching {
+            val future = control.startFocusAndMetering(action)
+            future.addListener(
+                { onDone(runCatching { future.get().isFocusSuccessful }.getOrDefault(false)) },
+                ContextCompat.getMainExecutor(context)
+            )
+        }.onFailure { onDone(false) }
+    }
 
     fun setFlash(mode: FlashMode) {
         val control = camera?.cameraControl ?: return

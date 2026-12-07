@@ -280,7 +280,7 @@ private fun SignatureCard(state: ToolUiState, onDraw: () -> Unit) {
                         .background(Color.White)
                 ) {
                     Canvas(Modifier.fillMaxSize().padding(4.dp)) {
-                        drawSignature(sig.strokes, Rect(0f, 0f, size.width, size.height), Color(0xFF1E2A12))
+                        drawSignature(sig.strokes, Rect(0f, 0f, size.width, size.height), Color(0xFF14203D))
                     }
                 }
                 Spacer(Modifier.weight(1f))

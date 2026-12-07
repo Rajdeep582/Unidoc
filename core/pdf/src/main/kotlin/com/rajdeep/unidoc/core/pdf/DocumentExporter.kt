@@ -33,6 +33,7 @@ import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import org.opencv.core.MatOfByte
 import org.opencv.core.MatOfInt
@@ -60,9 +61,9 @@ class DocumentExporter @Inject constructor(
     suspend fun export(sessionId: String, fileName: String, options: ExportOptions, onProgress: (ExportProgress) -> Unit = {}): List<File> =
         withContext(cpu) {
             OpenCv.ensureLoaded()
-            val session = scans.observe(sessionId).value ?: error("Document not found")
+            onProgress(ExportProgress(0, 1, "Finishing page edits"))
+            val session = awaitRendered(sessionId) ?: error("Document not found")
             require(session.pages.isNotEmpty()) { "Nothing to export" }
-            require(session.pages.none { it.isRendering }) { "Pages are still processing — try again in a moment" }
             val base = sanitize(fileName.ifBlank { session.title })
             val out = File(exportDir, UUID.randomUUID().toString().take(8)).apply { mkdirs() }
             when (options.format) {
@@ -70,6 +71,17 @@ class DocumentExporter @Inject constructor(
                 ExportFormat.JPG, ExportFormat.PNG -> writeImages(session, out, base, options, onProgress)
             }
         }
+
+    /**
+     * The session once every page has its final render (new captures and edits render in the
+     * background; exporting must wait for them, not fail or ship a preview-quality page).
+     */
+    private suspend fun awaitRendered(sessionId: String): ScanSession? {
+        scans.ensureRendered(sessionId)
+        return kotlinx.coroutines.withTimeoutOrNull(120_000) {
+            scans.observe(sessionId).first { s -> s == null || s.pages.none { it.isRendering } }
+        } ?: error("Pages are still processing — try again in a moment")
+    }
 
     private suspend fun writePdf(session: ScanSession, file: File, options: ExportOptions, onProgress: (ExportProgress) -> Unit): File {
         val total = session.pages.size
@@ -199,7 +211,7 @@ class DocumentExporter @Inject constructor(
      */
     suspend fun estimatePdfSizes(sessionId: String, searchable: Boolean): Map<QualityPreset, Long> = withContext(cpu) {
         OpenCv.ensureLoaded()
-        val session = scans.observe(sessionId).value ?: return@withContext emptyMap()
+        val session = runCatching { awaitRendered(sessionId) }.getOrNull() ?: return@withContext emptyMap()
         val pages = session.pages.filter { it.processed != null }
         if (pages.isEmpty()) return@withContext emptyMap()
         val sample = if (pages.size <= 3) pages else listOf(pages.first(), pages[pages.size / 2], pages.last())

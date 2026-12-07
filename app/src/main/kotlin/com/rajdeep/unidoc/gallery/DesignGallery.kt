@@ -149,8 +149,9 @@ fun GalleryItemScreen(item: GalleryItem, onBack: () -> Unit) {
                     CaptureAction.ToggleBatch -> s.copy(batch = !s.batch)
                     CaptureAction.Shutter -> s.copy(pageCount = s.pageCount + 1)
                     CaptureAction.Close, CaptureAction.Done -> s.also { onBack() }
-                    CaptureAction.OpenGallery -> s
-                    CaptureAction.DismissQr -> s.copy(qrValue = null)
+                    CaptureAction.DismissQr -> s.copy(qr = null)
+                    is CaptureAction.ZoomBy -> s.copy(zoom = (s.zoom * a.factor).coerceIn(1f, 4f))
+                    else -> s
                 }
             })
         }
@@ -280,5 +281,8 @@ internal fun reduceEditor(s: EditorUiState, a: EditorAction, onBack: () -> Unit)
     is EditorAction.AnnotateToolSelected -> s.copy(annotateTool = a.tool)
     is EditorAction.AnnotateColorSelected -> s.copy(annotateColorIndex = a.index)
     is EditorAction.StrokeWidthChanged -> s.copy(strokeWidth = a.value)
-    EditorAction.Undo, EditorAction.Redo, EditorAction.Export, EditorAction.FlipHorizontal, EditorAction.NewSignature -> s
+    EditorAction.ResetAdjustments -> s.copy(adjustments = s.adjustments.mapValues { 0f })
+    is EditorAction.Rename -> s.copy(title = a.title)
+    EditorAction.Undo, EditorAction.Redo, EditorAction.Export, EditorAction.FlipHorizontal, EditorAction.NewSignature,
+    EditorAction.AutoStraighten -> s
 }

@@ -74,7 +74,7 @@ and keeps everything on your phone.
 <img src="docs/readme/dark.png" width="900" alt="Unidoc in dark theme" />
 </div>
 
-A calm olive-and-white design with a full dark theme and smooth, native Android motion.
+A crisp cobalt-and-cyan "scan light" design with a full dark theme and smooth, native Android motion.
 Text scales cleanly for larger font sizes.
 
 ---

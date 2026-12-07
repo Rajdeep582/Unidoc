@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.filterNotNull
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -65,6 +66,9 @@ class DocumentViewModel @Inject constructor(
 
     val folders: StateFlow<List<Folder>> = library.folders.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
     val ocr = MutableStateFlow<OcrSheetState?>(null)
+
+    /** Page image path → width/height (each rendered image is read once). */
+    private val aspects = java.util.concurrent.ConcurrentHashMap<String, Float>()
 
     val state: StateFlow<DocumentUiState?> = combine(scans.observe(sessionId), library.observeDocument(sessionId)) { session, doc ->
         session ?: return@combine null
@@ -87,15 +91,20 @@ class DocumentViewModel @Inject constructor(
                     imagePath = path,
                     processing = p.isRendering,
                     aspect = path?.let { f ->
-                        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                        BitmapFactory.decodeFile(f, o)
-                        if (o.outWidth > 0) o.outWidth.toFloat() / o.outHeight else null
+                        aspects.getOrPut(f) {
+                            val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            BitmapFactory.decodeFile(f, o)
+                            if (o.outWidth > 0) o.outWidth.toFloat() / o.outHeight else return@let null
+                        }
                     },
                     annotations = p.annotations
                 )
             }
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
+    }
+        // Reading page sizes is file I/O: keep it off the main thread (long documents).
+        .flowOn(kotlinx.coroutines.Dispatchers.IO)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), null)
 
     init {
         viewModelScope.launch { scans.observe(sessionId).filterNotNull().debounce(600).collect { runCatching { library.sync(it) } } }
@@ -132,7 +141,7 @@ class DocumentViewModel @Inject constructor(
 @Composable
 fun DocumentRouteScreen(
     onBack: () -> Unit,
-    onEdit: (String) -> Unit,
+    onEdit: (String, Int) -> Unit,
     onShare: (String) -> Unit,
     onExport: (String) -> Unit,
     viewModel: DocumentViewModel = hiltViewModel()
@@ -152,7 +161,8 @@ fun DocumentRouteScreen(
             onBack = onBack,
             onShare = { onShare(viewModel.sessionId) },
             onExport = { onExport(viewModel.sessionId) },
-            onEdit = { onEdit(viewModel.sessionId) },
+            onEdit = { onEdit(viewModel.sessionId, 0) },
+            onOpenPage = { index -> onEdit(viewModel.sessionId, index) },
             onText = viewModel::allText,
             onRename = { renaming = true },
             onMore = { more = true }

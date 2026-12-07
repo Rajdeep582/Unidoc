@@ -20,6 +20,7 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.RotateRight
 import androidx.compose.material.icons.rounded.AddAPhoto
 import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Check
@@ -72,7 +73,11 @@ import sh.calvin.reorderable.rememberReorderableLazyGridState
 data class PageTile(val key: String, val thumbnail: String?, val processing: Boolean)
 
 @HiltViewModel
-class PagesViewModel @Inject constructor(savedState: SavedStateHandle, private val repository: ScanRepository) : ViewModel() {
+class PagesViewModel @Inject constructor(
+    savedState: SavedStateHandle,
+    private val repository: ScanRepository,
+    private val library: com.rajdeep.unidoc.core.data.LibraryRepository
+) : ViewModel() {
     val sessionId: String = savedState.toRoute<PagesRoute>().sessionId
 
     val pages: StateFlow<List<PageTile>> = repository.observe(sessionId)
@@ -86,6 +91,15 @@ class PagesViewModel @Inject constructor(savedState: SavedStateHandle, private v
     fun duplicate(keys: Set<String>) = viewModelScope.launch { keys.forEach { repository.duplicate(sessionId, it) } }
 
     fun delete(keys: Set<String>) = viewModelScope.launch { keys.forEach { repository.deletePage(sessionId, it) } }
+
+    /** Turns the chosen pages a quarter clockwise. */
+    fun rotate(keys: Set<String>) = viewModelScope.launch { keys.forEach { repository.rotate(sessionId, it, 90) } }
+
+    /** Every page deleted = the document deleted (an empty document is not something to keep). */
+    fun deleteDocument(onDone: () -> Unit) = viewModelScope.launch {
+        library.delete(listOf(sessionId))
+        onDone()
+    }
 }
 
 /** Page manager: long-press and drag to reorder; select to duplicate, delete or retake. */
@@ -95,6 +109,7 @@ fun PagesRouteScreen(
     onAddFromCamera: (String) -> Unit,
     onAddFromPhotos: (String) -> Unit,
     onRetake: (sessionId: String, pageKey: String) -> Unit,
+    onDocumentDeleted: () -> Unit = onBack,
     viewModel: PagesViewModel = hiltViewModel()
 ) {
     val pages by viewModel.pages.collectAsStateWithLifecycle()
@@ -154,6 +169,12 @@ fun PagesRouteScreen(
                                 page.thumbnail?.let {
                                     AsyncImage(File(it), null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                                 }
+                                if (page.processing) {
+                                    androidx.compose.material3.CircularProgressIndicator(
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.align(Alignment.Center).size(22.dp)
+                                    )
+                                }
                             }
                             Text(
                                 "${index + 1}",
@@ -187,6 +208,10 @@ fun PagesRouteScreen(
                 if (selected.size == 1) {
                     UnidocChip("Retake", false, { onRetake(viewModel.sessionId, selected.first()) }, leadingIcon = Icons.Rounded.CameraAlt)
                 }
+                UnidocChip("Rotate", false, {
+                    haptics.tick()
+                    viewModel.rotate(selected)
+                }, leadingIcon = Icons.AutoMirrored.Rounded.RotateRight)
                 UnidocChip("Duplicate", false, {
                     viewModel.duplicate(selected)
                     selected = emptySet()
@@ -196,19 +221,18 @@ fun PagesRouteScreen(
         }
     }
     if (confirmDelete) {
+        val all = selected.size >= order.size
         ConfirmDialog(
-            title = "Delete ${selected.size} ${if (selected.size == 1) "page" else "pages"}?",
-            message = if (selected.size >=
-                order.size
-            ) {
-                "This removes every page — the document will be empty."
+            title = if (all) "Delete the whole document?" else "Delete ${selected.size} ${if (selected.size == 1) "page" else "pages"}?",
+            message = if (all) {
+                "Every page is selected, so the document itself is removed from Unidoc. Files you exported stay where you saved them."
             } else {
                 "You can undo this from the editor."
             },
             confirmLabel = "Delete",
             destructive = true,
             onConfirm = {
-                viewModel.delete(selected)
+                if (all) viewModel.deleteDocument(onDocumentDeleted) else viewModel.delete(selected)
                 selected = emptySet()
                 confirmDelete = false
             },

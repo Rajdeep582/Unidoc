@@ -13,6 +13,6 @@ data class ToolRoute(val toolId: String)
 
 fun NavController.navigateToTool(tool: ToolId) = navigate(ToolRoute(tool.name))
 
-fun NavGraphBuilder.toolScreen(onBack: () -> Unit) {
-    composable<ToolRoute> { ScreenSurface { ToolRouteScreen(onBack = onBack) } }
+fun NavGraphBuilder.toolScreen(onBack: () -> Unit, onOpenTool: (ToolId) -> Unit = {}) {
+    composable<ToolRoute> { ScreenSurface { ToolRouteScreen(onBack = onBack, onOpenTool = onOpenTool) } }
 }

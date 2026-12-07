@@ -7,6 +7,7 @@ import android.graphics.pdf.PdfRenderer
 import android.net.Uri
 import android.os.ParcelFileDescriptor
 import android.provider.OpenableColumns
+import com.rajdeep.unidoc.core.common.di.ApplicationScope
 import com.rajdeep.unidoc.core.common.di.Dispatcher
 import com.rajdeep.unidoc.core.common.di.UnidocDispatchers
 import com.rajdeep.unidoc.core.datastore.SettingsRepository
@@ -26,10 +27,13 @@ import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -44,7 +48,8 @@ class ScanRepository @Inject constructor(
     private val ocr: OcrEngine,
     private val settings: SettingsRepository,
     @param:Dispatcher(UnidocDispatchers.Default) private val cpu: CoroutineDispatcher,
-    @param:Dispatcher(UnidocDispatchers.IO) private val io: CoroutineDispatcher
+    @param:Dispatcher(UnidocDispatchers.IO) private val io: CoroutineDispatcher,
+    @param:ApplicationScope private val appScope: CoroutineScope
 ) {
     private val locks = ConcurrentHashMap<String, Mutex>()
     private val json = Json { ignoreUnknownKeys = true }
@@ -80,23 +85,29 @@ class ScanRepository @Inject constructor(
     /**
      * Adds a captured photo (moved into the session). For ID cards, a capture while the last page
      * has no back side becomes that back side. Book captures yield two pages (left, right).
-     * Returns ids of pages that were added or changed.
+     * [mode] is the camera mode the photo was taken in (default: the session's); it picks the
+     * page's starting filter and whether it is a book spread.
+     *
+     * Returns as soon as the page is stored: rendering runs in the background (the editor shows
+     * the page as "processing"), so the camera is ready for the next page — or the editor opens —
+     * at once instead of after a second or two of processing.
      */
-    suspend fun addCapture(sessionId: String, photo: File): List<String> = withContext(io) {
+    suspend fun addCapture(sessionId: String, photo: File, mode: ScanMode? = null): List<String> = withContext(io) {
         lock(sessionId).withLock {
             val session = store.get(sessionId) ?: error("Session missing")
             val name = "o_${store.newId()}.jpg"
             check(photo.renameTo(store.file(sessionId, name)) || photo.copyTo(store.file(sessionId, name)).exists())
             photo.delete()
             val last = session.pages.lastOrNull()
+            val shotMode = if (session.mode == ScanMode.ID_CARD) ScanMode.ID_CARD else mode ?: session.mode
             val changed: List<SessionPage> = when {
                 session.mode == ScanMode.ID_CARD && last != null && last.backOriginal == null ->
-                    listOf(last.copy(backOriginal = name))
-                session.mode == ScanMode.BOOK -> listOf(
-                    SessionPage(store.newId(), name, filter = defaultFilter(session.mode), region = PageRegion.LEFT),
-                    SessionPage(store.newId(), name, filter = defaultFilter(session.mode), region = PageRegion.RIGHT)
+                    listOf(last.copy(backOriginal = name, editStamp = last.editStamp + 1))
+                shotMode == ScanMode.BOOK -> listOf(
+                    SessionPage(store.newId(), name, filter = defaultFilter(shotMode), region = PageRegion.LEFT),
+                    SessionPage(store.newId(), name, filter = defaultFilter(shotMode), region = PageRegion.RIGHT)
                 )
-                else -> listOf(SessionPage(store.newId(), name, filter = defaultFilter(session.mode)))
+                else -> listOf(SessionPage(store.newId(), name, filter = defaultFilter(shotMode)))
             }
             store.update(sessionId) { s ->
                 val ids = changed.map { it.id }.toSet()
@@ -104,10 +115,18 @@ class ScanRepository @Inject constructor(
                 s.copy(pages = replaced + changed.filter { c -> s.pages.none { it.id == c.id } }.filter { it.id in ids })
             }
             changed.map { it.id }
-        }.also { ids -> ids.forEach { render(sessionId, it) } }
+        }.also { ids -> renderInBackground(sessionId, ids) }
     }
 
-    /** Imports gallery images; each is auto-cropped. Returns the new session id. */
+    /**
+     * Renders pages on the app scope: survives the screen that asked, never blocks it. One job per
+     * page, so two pages progress at once ([imageWork] bounds it) on a multi-page import.
+     */
+    private fun renderInBackground(sessionId: String, pageIds: List<String>) {
+        pageIds.forEach { id -> appScope.launch { runCatching { render(sessionId, id) } } }
+    }
+
+    /** Imports gallery images; each is auto-cropped (in the background). Returns the new session id. */
     suspend fun importImages(uris: List<Uri>): String = withContext(io) {
         val session = createSession(ScanMode.DOCUMENT)
         val pages = uris.map { uri ->
@@ -117,7 +136,7 @@ class ScanRepository @Inject constructor(
             SessionPage(store.newId(), name, filter = ScanFilter.AUTO)
         }
         store.update(session.id) { it.copy(title = displayName(uris.first()) ?: it.title, pages = pages) }
-        pages.forEach { render(session.id, it.id) }
+        renderInBackground(session.id, pages.map { it.id })
         session.id
     }
 
@@ -145,7 +164,7 @@ class ScanRepository @Inject constructor(
         }
         require(pages.isNotEmpty()) { "The PDF has no pages" }
         store.update(session.id) { it.copy(title = displayName(uri)?.removeSuffix(".pdf") ?: it.title, pages = pages) }
-        pages.forEach { render(session.id, it.id) }
+        renderInBackground(session.id, pages.map { it.id })
         session.id
     }
 
@@ -156,25 +175,65 @@ class ScanRepository @Inject constructor(
         ids.forEach { edit(sessionId, it) { p -> p.copy(filter = filter) } }
     }
 
-    suspend fun rotate(sessionId: String, pageId: String, delta: Int) =
-        edit(sessionId, pageId) { it.copy(rotation = ((it.rotation + delta) % 360 + 360) % 360) }
-
-    /** [quad] normalized; null re-runs detection; [Quad.full] = no crop. */
-    suspend fun setCorners(sessionId: String, pageId: String, quad: Quad?) = withContext(NonCancellable) {
-        edit(sessionId, pageId) { it.copy(corners = quad?.toList(), bends = null, warp = true) }
-        // Book spreads: both halves come from one photo, so they share the page outline.
-        val session = store.get(sessionId) ?: return@withContext
-        val page = session.pages.firstOrNull { it.id == pageId } ?: return@withContext
-        if (page.region != PageRegion.FULL) {
-            session.pages.filter { it.id != pageId && it.original == page.original }.forEach { twin ->
-                edit(sessionId, twin.id) { it.copy(corners = quad?.toList(), bends = null, warp = true) }
-            }
-        }
+    /**
+     * Turns the page as seen on screen ([delta] > 0 = clockwise). The mirror is applied after the
+     * turn, so on a mirrored page the stored turn goes the other way.
+     */
+    suspend fun rotate(sessionId: String, pageId: String, delta: Int) = edit(sessionId, pageId) {
+        val d = if (it.flipHorizontal) -delta else delta
+        it.copy(rotation = ((it.rotation + d) % 360 + 360) % 360)
     }
 
-    suspend fun detectCorners(sessionId: String, pageId: String): Quad? = withContext(imageWork) {
+    /**
+     * [quad] normalized; null re-runs detection; [Quad.full] = no crop. [back] = the back side of
+     * an ID card. Returns once the new crop is on screen (a quick preview); the full-resolution
+     * render finishes in the background (the page shows as processing until then).
+     */
+    suspend fun setCorners(sessionId: String, pageId: String, quad: Quad?, back: Boolean = false) {
+        val shown = CompletableDeferred<Unit>()
+        appScope.launch {
+            withContext(NonCancellable) {
+                lock(sessionId).withLock {
+                    store.update(sessionId) { s ->
+                        s.copy(
+                            pages = s.pages.map { page ->
+                                if (page.id != pageId) {
+                                    page
+                                } else if (back) {
+                                    page.copy(backCorners = quad?.toList(), editStamp = page.editStamp + 1)
+                                } else {
+                                    page.copy(corners = quad?.toList(), bends = null, warp = true, editStamp = page.editStamp + 1)
+                                }
+                            }
+                        )
+                    }
+                }
+                render(sessionId, pageId, shown)
+                if (back) return@withContext
+                // Book spreads: both halves come from one photo, so they share the page outline.
+                val session = store.get(sessionId) ?: return@withContext
+                val page = session.pages.firstOrNull { it.id == pageId } ?: return@withContext
+                if (page.region != PageRegion.FULL) {
+                    session.pages.filter { it.id != pageId && it.original == page.original }.forEach { twin ->
+                        edit(sessionId, twin.id) { it.copy(corners = quad?.toList(), bends = null, warp = true) }
+                    }
+                }
+            }
+        }
+        kotlinx.coroutines.withTimeoutOrNull(6_000) { shown.await() }
+    }
+
+    /** Real previews of each filter for one page (small JPEGs), or empty if the page is gone. */
+    suspend fun filterPreviews(sessionId: String, pageId: String): Map<ScanFilter, File> = withContext(imageWork) {
+        val session = store.get(sessionId) ?: return@withContext emptyMap()
+        val page = session.pages.firstOrNull { it.id == pageId } ?: return@withContext emptyMap()
+        runCatching { processor.filterPreviews(session, page) }.getOrDefault(emptyMap())
+    }
+
+    suspend fun detectCorners(sessionId: String, pageId: String, back: Boolean = false): Quad? = withContext(imageWork) {
         val page = store.get(sessionId)?.pages?.firstOrNull { it.id == pageId } ?: return@withContext null
-        processor.detectCorners(sessionId, page.original)
+        val file = if (back) page.backOriginal ?: return@withContext null else page.original
+        processor.detectCorners(sessionId, file)
     }
 
     suspend fun setAdjustments(sessionId: String, pageId: String, brightness: Float, contrast: Float, saturation: Float, sharpness: Float) =
@@ -184,7 +243,31 @@ class ScanRepository @Inject constructor(
         it.copy(tilt = degrees.coerceIn(-45f, 45f))
     }
 
-    suspend fun toggleFlip(sessionId: String, pageId: String) = edit(sessionId, pageId) { it.copy(flipHorizontal = !it.flipHorizontal) }
+    /**
+     * Levels the page by its text lines. Returns the change applied in degrees (0 when it was
+     * already level), or null when the page has no text lines to go by.
+     */
+    suspend fun autoStraighten(sessionId: String, pageId: String): Float? {
+        val page = store.get(sessionId)?.pages?.firstOrNull { it.id == pageId } ?: return null
+        val processed = page.processed ?: return null
+        val correction = withContext(imageWork) {
+            OpenCv.ensureLoaded()
+            val img = MatIO.readBgr(store.file(sessionId, processed), maxSide = 1400)
+            try {
+                com.rajdeep.unidoc.core.imaging.SkewEstimator.estimate(img)
+            } finally {
+                img.release()
+            }
+        } ?: return null
+        if (kotlin.math.abs(correction) < 0.15) return 0f
+        setTilt(sessionId, pageId, (page.tilt - correction).toFloat())
+        return -correction.toFloat()
+    }
+
+    /** Mirrors left↔right; a straighten angle is mirrored with the content so it still levels it. */
+    suspend fun toggleFlip(sessionId: String, pageId: String) = edit(sessionId, pageId) {
+        it.copy(flipHorizontal = !it.flipHorizontal, tilt = -it.tilt)
+    }
 
     /** Markup is an overlay: saved without re-rendering the page. */
     suspend fun setAnnotations(sessionId: String, pageId: String, annotations: List<PageAnnotation>) =
@@ -253,7 +336,7 @@ class ScanRepository @Inject constructor(
             SessionPage(store.newId(), name, filter = ScanFilter.AUTO)
         }
         lock(sessionId).withLock { store.update(sessionId) { it.copy(pages = it.pages + pages) } }
-        pages.forEach { render(sessionId, it.id) }
+        renderInBackground(sessionId, pages.map { it.id })
         pages.map { it.id }
     }
 
@@ -314,7 +397,10 @@ class ScanRepository @Inject constructor(
         store.update(sessionId) { it.copy(title = title.trim().ifEmpty { it.title }) }
     }
 
-    fun discard(sessionId: String) = store.delete(sessionId)
+    fun discard(sessionId: String) {
+        store.delete(sessionId)
+        processor.evict(sessionId)
+    }
 
     /** OCR for a page, cached per processed version. */
     suspend fun recognizeText(sessionId: String, pageId: String): OcrResult = withContext(io) {
@@ -368,34 +454,58 @@ class ScanRepository @Inject constructor(
         if (render) render(sessionId, pageId)
     }
 
-    private suspend fun render(sessionId: String, pageId: String) = withContext(NonCancellable) {
-        renderLock("$sessionId/$pageId").withLock { renderNow(sessionId, pageId) }
-    }
+    private suspend fun render(sessionId: String, pageId: String, firstImage: CompletableDeferred<Unit>? = null) =
+        withContext(NonCancellable) {
+            try {
+                renderLock("$sessionId/$pageId").withLock { renderNow(sessionId, pageId, firstImage) }
+            } finally {
+                firstImage?.complete(Unit)
+            }
+        }
 
     private val renderLocks = ConcurrentHashMap<String, Mutex>()
 
     private fun renderLock(key: String) = renderLocks.getOrPut(key) { Mutex() }
 
-    private suspend fun renderNow(sessionId: String, pageId: String) = withContext(imageWork) {
+    private suspend fun renderNow(sessionId: String, pageId: String, firstImage: CompletableDeferred<Unit>?) = withContext(imageWork) {
         val session = store.get(sessionId) ?: return@withContext
         val page = session.pages.firstOrNull { it.id == pageId } ?: return@withContext
         if (!page.isRendering) return@withContext // already current (a queued duplicate request)
-        val rendered = processor.render(session, page)
-        lock(sessionId).withLock {
-            store.update(sessionId) { s ->
-                s.copy(
-                    pages = s.pages.map { current ->
-                        // Only apply if no newer edit happened meanwhile.
-                        if (current.id == pageId && current.editStamp == page.editStamp && current.backOriginal == page.backOriginal) {
-                            rendered
-                        } else {
-                            current
-                        }
-                    }
-                )
+        // The slow path (decode the photo, find edges, warp at full size) shows a quick preview
+        // first, so a new capture or a new crop is on screen in a fraction of the time.
+        if (processor.needsRectify(session, page)) {
+            runCatching { processor.render(session, page, quick = true) }.getOrNull()?.let { quick ->
+                // Only the image: auto-detected corners come from the full render (detected on the
+                // full photo); storing the preview's would make the full render look like an edit.
+                storeRender(sessionId, page, quick.copy(corners = page.corners, backCorners = page.backCorners))
+                firstImage?.complete(Unit)
             }
-            store.prune(sessionId)
         }
+        val full = try {
+            processor.render(session, page)
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            // Out of memory on a huge photo (or a one-off decode error): keep the page usable at
+            // preview resolution instead of leaving it "processing" for ever.
+            processor.render(session, page, quick = true).copy(renderedStamp = page.editStamp, version = page.version + 1)
+        }
+        storeRender(sessionId, page, full)
+    }
+
+    /** Stores a render of [from] unless a newer edit arrived meanwhile. */
+    private suspend fun storeRender(sessionId: String, from: SessionPage, rendered: SessionPage) = lock(sessionId).withLock {
+        store.update(sessionId) { s ->
+            s.copy(
+                pages = s.pages.map { current ->
+                    if (current.id == from.id && current.editStamp == from.editStamp && current.backOriginal == from.backOriginal) {
+                        rendered
+                    } else {
+                        current
+                    }
+                }
+            )
+        }
+        store.prune(sessionId)
     }
 
     private fun displayName(uri: Uri): String? = runCatching {

@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -28,6 +29,7 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Draw
 import androidx.compose.material.icons.rounded.Flip
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material.icons.rounded.WaterDrop
 import androidx.compose.material3.Icon
@@ -76,14 +78,20 @@ fun Modifier.filterLook(filter: ScanFilter): Modifier = drawWithContent {
         ScanFilter.AUTO -> Unit
         ScanFilter.BLACK_WHITE -> drawRect(Color(0x10000000))
         ScanFilter.GRAYSCALE -> drawRect(Color(0x26808080))
-        ScanFilter.ENHANCED -> drawRect(Brush.linearGradient(listOf(Color(0x1A5A6E36), Color(0x1AAFBE87))))
+        ScanFilter.ENHANCED -> drawRect(Brush.linearGradient(listOf(Color(0x1A2952E3), Color(0x1A14C4F0))))
         ScanFilter.LIGHTEN -> drawRect(Color(0x33FFFFFF))
         ScanFilter.WHITEBOARD -> drawRect(Color(0x14FFFFFF))
     }
 }
 
 @Composable
-fun FilterStrip(selected: ScanFilter, onSelect: (ScanFilter) -> Unit, onApplyAll: () -> Unit) {
+fun FilterStrip(
+    selected: ScanFilter,
+    onSelect: (ScanFilter) -> Unit,
+    onApplyAll: () -> Unit,
+    previews: Map<ScanFilter, String> = emptyMap(),
+    showApplyAll: Boolean = true
+) {
     val colors = UnidocTheme.colors
     val haptics = rememberHaptics()
     Column {
@@ -118,16 +126,27 @@ fun FilterStrip(selected: ScanFilter, onSelect: (ScanFilter) -> Unit, onApplyAll
                                     )
                                 }
                             )
-                            .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                            .padding(8.dp),
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest),
                         contentAlignment = Alignment.Center
                     ) {
-                        DocumentThumbnail(seed = 7, modifier = Modifier.fillMaxWidth().filterLook(filter))
+                        val preview = previews[filter]
+                        if (preview != null) {
+                            // The real page through this filter.
+                            coil3.compose.AsyncImage(
+                                model = java.io.File(preview),
+                                contentDescription = null,
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                alignment = Alignment.TopCenter,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            DocumentThumbnail(seed = 7, modifier = Modifier.padding(8.dp).fillMaxWidth().filterLook(filter))
+                        }
                         if (isSelected) {
                             Box(
                                 Modifier.align(
                                     Alignment.TopEnd
-                                ).size(18.dp).clip(CircleShape).background(colors.brandBrush),
+                                ).padding(5.dp).size(18.dp).clip(CircleShape).background(colors.brandBrush),
                                 contentAlignment = Alignment.Center
                             ) { Icon(Icons.Rounded.Check, null, tint = Color.White, modifier = Modifier.size(12.dp)) }
                         }
@@ -141,64 +160,107 @@ fun FilterStrip(selected: ScanFilter, onSelect: (ScanFilter) -> Unit, onApplyAll
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().padding(horizontal = Dimens.Gutter, vertical = Dimens.SpaceS),
-            horizontalArrangement = Arrangement.End
-        ) {
-            UnidocChip(
-                "Apply to all pages",
-                selected = false,
-                onClick = onApplyAll,
-                leadingIcon = Icons.Rounded.AutoFixHigh
-            )
+        if (showApplyAll) {
+            Row(
+                Modifier.fillMaxWidth().padding(horizontal = Dimens.Gutter, vertical = Dimens.SpaceS),
+                horizontalArrangement = Arrangement.End
+            ) {
+                UnidocChip(
+                    "Apply to all pages",
+                    selected = false,
+                    onClick = onApplyAll,
+                    leadingIcon = Icons.Rounded.AutoFixHigh
+                )
+            }
         }
     }
 }
 
 @Composable
-fun AdjustPanel(selected: Adjustment, values: Map<Adjustment, Float>, onSelect: (Adjustment) -> Unit, onValueChange: (Float) -> Unit) {
+fun AdjustPanel(
+    selected: Adjustment,
+    values: Map<Adjustment, Float>,
+    onSelect: (Adjustment) -> Unit,
+    onValueChange: (Float) -> Unit,
+    filter: ScanFilter = ScanFilter.AUTO,
+    onReset: () -> Unit = {}
+) {
+    val bw = filter == ScanFilter.BLACK_WHITE
     val labels = mapOf(
-        Adjustment.BRIGHTNESS to "Brightness",
-        Adjustment.CONTRAST to "Contrast",
+        // On B&W the sliders steer the binarization; name them for what they do there.
+        Adjustment.BRIGHTNESS to if (bw) "Lightness" else "Brightness",
+        Adjustment.CONTRAST to if (bw) "Clean-up" else "Contrast",
         Adjustment.SATURATION to "Saturation",
         Adjustment.SHARPNESS to "Sharpness"
     )
-    val value = values[selected] ?: 0f
+    // Saturation does nothing on a grey or black-and-white page.
+    val available = Adjustment.entries.filter {
+        it != Adjustment.SATURATION ||
+            (filter != ScanFilter.BLACK_WHITE && filter != ScanFilter.GRAYSCALE)
+    }
+    val current = if (selected in available) selected else available.first()
+    val value = values[current] ?: 0f
+    val haptics = rememberHaptics()
     Column(Modifier.padding(horizontal = Dimens.Gutter)) {
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceS)) {
-            items(Adjustment.entries) { adj ->
-                UnidocChip(labels.getValue(adj), adj == selected, { onSelect(adj) })
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceS), verticalAlignment = Alignment.CenterVertically) {
+            items(available) { adj ->
+                // A dot marks sliders that are not at neutral.
+                val changed = (values[adj] ?: 0f) != 0f
+                UnidocChip(labels.getValue(adj) + if (changed) " •" else "", adj == current, { onSelect(adj) })
             }
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = Dimens.SpaceS)) {
             Slider(
                 value = value,
-                onValueChange = onValueChange,
+                onValueChange = { v ->
+                    // Snap to neutral near the middle (with a tick), so "back to 0" is exact.
+                    val snapped = if (kotlin.math.abs(v) < 0.04f) 0f else v
+                    if (snapped == 0f && value != 0f) haptics.tick()
+                    onValueChange(snapped)
+                },
                 valueRange = -1f..1f,
                 colors = SliderDefaults.colors(
                     thumbColor = MaterialTheme.colorScheme.primary,
                     activeTrackColor = MaterialTheme.colorScheme.primary,
                     inactiveTrackColor = MaterialTheme.colorScheme.surfaceContainerHighest
                 ),
-                modifier = Modifier.weight(1f).semantics { contentDescription = labels.getValue(selected) }
+                modifier = Modifier.weight(1f).semantics { contentDescription = labels.getValue(current) }
             )
             Text(
                 "${if (value > 0) "+" else ""}${(value * 100).roundToInt()}",
                 style = MaterialTheme.typography.labelLarge,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.width(48.dp).padding(start = Dimens.SpaceS)
+                modifier = Modifier.width(44.dp).padding(start = Dimens.SpaceS)
             )
+            // Always in reach (not scrolled off with the chips): back to neutral for this page.
+            val changed = values.values.any { it != 0f }
+            androidx.compose.material3.IconButton(onClick = onReset, enabled = changed) {
+                Icon(
+                    Icons.Rounded.RestartAlt,
+                    contentDescription = "Reset all",
+                    tint = if (changed) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                )
+            }
         }
     }
 }
 
 @Composable
-fun RotatePanel(straighten: Float, onRotateLeft: () -> Unit, onRotateRight: () -> Unit, onFlip: () -> Unit, onStraighten: (Float) -> Unit) {
+fun RotatePanel(
+    straighten: Float,
+    onRotateLeft: () -> Unit,
+    onRotateRight: () -> Unit,
+    onFlip: () -> Unit,
+    onStraighten: (Float) -> Unit,
+    onAutoStraighten: () -> Unit = {}
+) {
+    val haptics = rememberHaptics()
     Column(Modifier.padding(horizontal = Dimens.Gutter)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceS)) {
-            UnidocChip("Left", false, onRotateLeft, leadingIcon = Icons.AutoMirrored.Rounded.RotateLeft)
-            UnidocChip("Right", false, onRotateRight, leadingIcon = Icons.AutoMirrored.Rounded.RotateRight)
-            UnidocChip("Flip", false, onFlip, leadingIcon = Icons.Rounded.Flip)
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceS)) {
+            item { UnidocChip("Left", false, onRotateLeft, leadingIcon = Icons.AutoMirrored.Rounded.RotateLeft) }
+            item { UnidocChip("Right", false, onRotateRight, leadingIcon = Icons.AutoMirrored.Rounded.RotateRight) }
+            item { UnidocChip("Flip", false, onFlip, leadingIcon = Icons.Rounded.Flip) }
+            item { UnidocChip("Auto", false, onAutoStraighten, leadingIcon = Icons.Rounded.AutoFixHigh) }
         }
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = Dimens.SpaceS)) {
             Text(
@@ -208,22 +270,33 @@ fun RotatePanel(straighten: Float, onRotateLeft: () -> Unit, onRotateRight: () -
             )
             Slider(
                 value = straighten,
-                onValueChange = onStraighten,
+                onValueChange = { v ->
+                    // Half-degree steps, snapping to level with a tick.
+                    val stepped = (v * 2).roundToInt() / 2f
+                    if (stepped == 0f && straighten != 0f) haptics.tick()
+                    if (stepped != straighten) onStraighten(stepped)
+                },
                 valueRange = -45f..45f,
-                modifier = Modifier.weight(1f).padding(horizontal = Dimens.SpaceS)
+                modifier = Modifier.weight(1f).padding(horizontal = Dimens.SpaceS).semantics { contentDescription = "Straighten" }
             )
+            // Tap the angle to level the page again.
             Text(
-                "${straighten.roundToInt()}°",
+                if (straighten % 1f == 0f) "${straighten.roundToInt()}°" else "%.1f°".format(straighten),
                 style = MaterialTheme.typography.labelLarge,
-                modifier = Modifier.width(40.dp)
+                color = if (straighten != 0f) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier
+                    .width(52.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable(enabled = straighten != 0f, role = Role.Button) { onStraighten(0f) }
+                    .padding(vertical = 6.dp)
             )
         }
     }
 }
 
 val AnnotateColors = listOf(
-    Color(0xFF15190F),
-    Color(0xFF4A5B2C),
+    Color(0xFF0F1420),
+    Color(0xFF2952E3),
     Color(0xFFE53950),
     Color(0xFF12A671),
     Color(0xFFFFC53D),

@@ -153,12 +153,30 @@ object PerspectiveWarper {
         val f2 = -(
             (n2[0] - n2[2] * u0) * (n3[0] - n3[2] * u0) + (n2[1] - n2[2] * v0) * (n3[1] - n3[2] * v0)
             ) / (n2[2] * n3[2])
+
         // With two finite vanishing points the focal length follows from the quad. With one (page
         // tilted about a single axis — the usual "phone held above the desk" shot) or none it is
         // undefined: use the photo's EXIF focal length when known, else a typical phone main
         // camera (~26 mm equivalent ≈ 0.75 × the long side in pixels).
-        val fromQuad = kotlin.math.sqrt(f2).takeIf { f2.isFinite() && f2 > 0 && it in longest * 0.35..longest * 4 }
+        // With a pair of opposite sides (nearly) parallel there is only one vanishing point and the
+        // focal length is not observable from the quad: the formula then turns tiny corner errors
+        // into a wildly wrong focal length (seen as ~10% aspect errors on forward-tilted shots).
+        fun angleBetween(ax: Double, ay: Double, bx: Double, by: Double): Double {
+            val c = (ax * bx + ay * by) / (kotlin.math.hypot(ax, ay) * kotlin.math.hypot(bx, by))
+            val deg = Math.toDegrees(kotlin.math.acos(c.coerceIn(-1.0, 1.0)))
+            return kotlin.math.min(deg, 180 - deg)
+        }
+        val topBottom = angleBetween(quad.tr.x - quad.tl.x, quad.tr.y - quad.tl.y, quad.br.x - quad.bl.x, quad.br.y - quad.bl.y)
+        val leftRight = angleBetween(quad.bl.x - quad.tl.x, quad.bl.y - quad.tl.y, quad.br.x - quad.tr.x, quad.br.y - quad.tr.y)
+        val observable = kotlin.math.min(topBottom, leftRight) > 2.0
         val hint = focalPx?.takeIf { it in longest * 0.3..longest * 5 }
+        // Near-degenerate: prefer the camera's own focal length when known (EXIF).
+        val fromQuad = kotlin.math.sqrt(f2).takeIf {
+            (observable || hint == null) &&
+                f2.isFinite() &&
+                f2 > 0 &&
+                it in longest * 0.35..longest * 4
+        }
         val f = when {
             // Near-degenerate geometry gives an unstable estimate; trust EXIF when it disagrees a lot.
             fromQuad != null && hint != null && (fromQuad / hint !in 0.6..1.6) -> hint

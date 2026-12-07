@@ -21,6 +21,9 @@ fun CropRouteScreen(onDone: () -> Unit, viewModel: CropViewModel = hiltViewModel
         imageAspectRatio = state.aspect,
         image = state.image,
         applying = state.saving,
-        placeholder = {}
+        placeholder = {},
+        hasBack = state.hasBack,
+        back = state.back,
+        onSwitchSide = viewModel::switchSide
     )
 }

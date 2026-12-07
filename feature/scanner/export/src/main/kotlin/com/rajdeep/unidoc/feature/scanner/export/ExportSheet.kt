@@ -103,7 +103,9 @@ fun ExportOptionsContent(
             QualityPreset.entries.forEach { preset ->
                 QualityCard(
                     preset = preset,
+                    // Size estimates are for the PDF; images are saved one file per page.
                     estimate = state.estimates[preset],
+                    showEstimate = o.format == ExportFormat.PDF,
                     selected = o.quality == preset,
                     onClick = { onOptionsChange(o.copy(quality = preset)) },
                     modifier = Modifier.weight(1f)
@@ -152,6 +154,11 @@ fun ExportOptionsContent(
                         value = o.password.orEmpty(),
                         onValueChange = { onOptionsChange(o.copy(password = it)) },
                         label = { Text("Password") },
+                        supportingText = {
+                            val n = o.password.orEmpty().length
+                            Text(if (n < 4) "At least 4 characters" else "Needed to open the PDF — keep it safe")
+                        },
+                        isError = o.password.orEmpty().isNotEmpty() && o.password.orEmpty().length < 4,
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
@@ -161,9 +168,13 @@ fun ExportOptionsContent(
                 }
             }
         }
-        val size = state.estimates[o.quality]
+        val size = state.estimates[o.quality]?.takeIf { o.format == ExportFormat.PDF }
         GradientButton(
-            text = if (size != null) "Export · ${formatFileSize(size)}" else "Export",
+            text = when {
+                size != null -> "Export · ${formatFileSize(size)}"
+                o.format != ExportFormat.PDF -> "Export as ${o.format.name}"
+                else -> "Export"
+            },
             icon = Icons.Rounded.Download,
             onClick = onExport,
             enabled = state.fileName.isNotBlank() && (o.password?.let { it.length >= 4 } ?: true),
@@ -193,7 +204,14 @@ private fun <T> ChipRow(values: List<T>, selected: T, label: (T) -> String, onSe
 }
 
 @Composable
-private fun QualityCard(preset: QualityPreset, estimate: Long?, selected: Boolean, onClick: () -> Unit, modifier: Modifier) {
+private fun QualityCard(
+    preset: QualityPreset,
+    estimate: Long?,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+    showEstimate: Boolean = true
+) {
     val title = when (preset) {
         QualityPreset.HIGH -> "High"
         QualityPreset.BALANCED -> "Balanced"
@@ -209,7 +227,7 @@ private fun QualityCard(preset: QualityPreset, estimate: Long?, selected: Boolea
                 modifier = Modifier.fillMaxWidth()
             )
             com.rajdeep.unidoc.core.ui.components.FitText(
-                estimate?.let(::formatFileSize) ?: "…",
+                if (showEstimate) estimate?.let(::formatFileSize) ?: "…" else "${preset.dpi}",
                 style = MaterialTheme.typography.headlineSmall,
                 color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
                 textAlign = TextAlign.Center,
@@ -217,7 +235,7 @@ private fun QualityCard(preset: QualityPreset, estimate: Long?, selected: Boolea
                 modifier = Modifier.fillMaxWidth()
             )
             Text(
-                "${preset.dpi} dpi",
+                if (showEstimate) "${preset.dpi} dpi" else "dpi",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,

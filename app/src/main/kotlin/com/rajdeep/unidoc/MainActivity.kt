@@ -64,6 +64,7 @@ class MainActivity : ComponentActivity() {
         }
 
         enableEdgeToEdge()
+        if (savedInstanceState == null) handleIncoming(intent)
 
         setContent {
             val settings = (uiState as? MainActivityUiState.Ready)?.settings ?: UserSettings.Default
@@ -83,6 +84,36 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: android.content.Intent) {
+        super.onNewIntent(intent)
+        handleIncoming(intent)
+    }
+
+    /** Files shared to / opened with Unidoc → offered to the tool picker. */
+    private fun handleIncoming(intent: android.content.Intent?) {
+        intent ?: return
+        val uris: List<android.net.Uri> = when (intent.action) {
+            android.content.Intent.ACTION_SEND -> listOfNotNull(
+                androidx.core.content.IntentCompat.getParcelableExtra(
+                    intent,
+                    android.content.Intent.EXTRA_STREAM,
+                    android.net.Uri::class.java
+                )
+            )
+            android.content.Intent.ACTION_SEND_MULTIPLE ->
+                androidx.core.content.IntentCompat
+                    .getParcelableArrayListExtra(intent, android.content.Intent.EXTRA_STREAM, android.net.Uri::class.java)
+                    .orEmpty()
+            android.content.Intent.ACTION_VIEW -> listOfNotNull(intent.data)
+            else -> emptyList()
+        }
+        if (uris.isEmpty()) return
+        val types = uris.map { contentResolver.getType(it) ?: intent.type ?: "application/octet-stream" }
+        com.rajdeep.unidoc.core.common.handoff.FileHandoff.offer(
+            com.rajdeep.unidoc.core.common.handoff.FileHandoff.Incoming(uris.map { it.toString() }, types)
+        )
     }
 
     private companion object {

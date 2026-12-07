@@ -27,6 +27,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoMode
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Colorize
 import androidx.compose.material.icons.rounded.Dashboard
@@ -89,7 +90,19 @@ fun SettingsRouteScreen(
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val probe by viewModel.probeState.collectAsStateWithLifecycle()
-    settings?.let { SettingsScreen(it, viewModel::onAction, versionName, onBack, onOpenGallery, probe = probe) }
+    val storage by viewModel.storage.collectAsStateWithLifecycle()
+    settings?.let {
+        SettingsScreen(
+            it,
+            viewModel::onAction,
+            versionName,
+            onBack,
+            onOpenGallery,
+            probe = probe,
+            storage = storage,
+            onClearTemporary = viewModel::clearTemporary
+        )
+    }
 }
 
 @Composable
@@ -100,7 +113,9 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onOpenGallery: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    probe: ProbeState = ProbeState.Idle
+    probe: ProbeState = ProbeState.Idle,
+    storage: StorageInfo? = null,
+    onClearTemporary: () -> Unit = {}
 ) {
     var sheet by rememberSaveable { mutableStateOf<String?>(null) }
     val context = LocalContext.current
@@ -179,6 +194,19 @@ fun SettingsScreen(
                         checked = settings.hapticsEnabled,
                         onCheckedChange = { onAction(SettingsAction.Haptics(it)) }
                     )
+                    if (storage != null) {
+                        SettingsDivider()
+                        NavigationRow(
+                            "Clear temporary files",
+                            {
+                                onClearTemporary()
+                                android.widget.Toast.makeText(context, "Temporary files cleared", android.widget.Toast.LENGTH_SHORT).show()
+                            },
+                            subtitle = "Documents ${com.rajdeep.unidoc.core.ui.format.formatFileSize(storage.documents)} · " +
+                                "temporary ${com.rajdeep.unidoc.core.ui.format.formatFileSize(storage.temporary)}",
+                            icon = Icons.Rounded.CleaningServices
+                        )
+                    }
                 }
             }
             item {

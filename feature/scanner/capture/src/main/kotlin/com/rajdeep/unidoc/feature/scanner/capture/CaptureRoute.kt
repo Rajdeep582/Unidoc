@@ -82,6 +82,7 @@ fun CaptureRouteScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { granted = context.hasCameraPermission() }
 
     LightSystemBarIcons()
+    PortraitWhileScanning()
     UnidocTheme(darkTheme = true) {
         if (granted) {
             LiveCamera(viewModel, onClose, onReview, onPickFromGallery)
@@ -115,10 +116,10 @@ private fun LiveCamera(viewModel: CaptureViewModel, onClose: () -> Unit, onRevie
         val analyzer = FrameAnalyzer(
             qrMode = { currentMode == ScanMode.QR },
             onFrame = viewModel::onFrame,
-            onBarcode = { viewModel.onBarcode(it.rawValue.orEmpty()) }
+            onBarcode = { viewModel.onBarcode(it.toPayload()) }
         )
         runCatching { controller.bind(owner, analyzer) }
-            .onSuccess { viewModel.onCameraReady(controller.hasFlash) }
+            .onSuccess { viewModel.onCameraReady(controller.hasFlash, controller.zoomRange.endInclusive) }
             .onFailure { viewModel.onPictureFailed("Camera unavailable: ${it.message}") }
     }
     DisposableEffect(controller) { onDispose { controller.release() } }
@@ -133,6 +134,8 @@ private fun LiveCamera(viewModel: CaptureViewModel, onClose: () -> Unit, onRevie
                     }
                     .onFailure { viewModel.onPictureFailed(it.message) }
                 is CaptureEffect.ApplyFlash -> controller.setFlash(effect.mode)
+                is CaptureEffect.FocusOn -> controller.focusOn(effect.x, effect.y, effect.rotationDegrees, viewModel::onFocusDone)
+                is CaptureEffect.SetZoom -> controller.setZoom(effect.ratio)
                 is CaptureEffect.OpenReview -> onReview(effect.sessionId)
                 CaptureEffect.Close -> onClose()
             }
@@ -143,6 +146,17 @@ private fun LiveCamera(viewModel: CaptureViewModel, onClose: () -> Unit, onRevie
             Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
             viewModel.consumeError()
         }
+    }
+    LaunchedEffect(state.notice) {
+        state.notice?.let {
+            haptics.reject()
+            Toast.makeText(context, it, Toast.LENGTH_SHORT).show()
+            viewModel.consumeNotice()
+        }
+    }
+    // System back = the close button (asks before throwing scanned pages away).
+    androidx.activity.compose.BackHandler(enabled = state.pageCount > 0 && !state.confirmLeave) {
+        viewModel.onAction(CaptureAction.Close)
     }
 
     CaptureScreen(
@@ -156,13 +170,66 @@ private fun LiveCamera(viewModel: CaptureViewModel, onClose: () -> Unit, onRevie
         }
     )
 
-    state.qrValue?.let { value -> QrResultSheet(value) { viewModel.onAction(CaptureAction.DismissQr) } }
+    state.qr?.let { payload -> QrResultSheet(payload) { viewModel.onAction(CaptureAction.DismissQr) } }
+    if (state.confirmLeave) {
+        LeaveDialog(
+            pages = state.pageCount,
+            onSave = {
+                viewModel.onAction(CaptureAction.DismissLeave)
+                viewModel.onAction(CaptureAction.Done)
+            },
+            onDiscard = { viewModel.onAction(CaptureAction.DiscardAndClose) },
+            onKeepScanning = { viewModel.onAction(CaptureAction.DismissLeave) }
+        )
+    }
 }
 
 @Composable
-private fun QrResultSheet(value: String, onDismiss: () -> Unit) {
+private fun LeaveDialog(pages: Int, onSave: () -> Unit, onDiscard: () -> Unit, onKeepScanning: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onKeepScanning,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(28.dp),
+        containerColor = scheme.surfaceContainerHigh,
+        title = { Text("Save ${if (pages == 1) "this page" else "these $pages pages"}?", style = MaterialTheme.typography.titleLarge) },
+        text = {
+            Text(
+                "Save opens the scan to review and keep it. Discard throws the ${if (pages == 1) "page" else "pages"} away.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = scheme.onSurfaceVariant
+            )
+        },
+        confirmButton = { TextButton(onClick = onSave) { Text("Save", color = scheme.primary) } },
+        dismissButton = {
+            Row {
+                TextButton(onClick = onDiscard) { Text("Discard", color = scheme.error) }
+                TextButton(onClick = onKeepScanning) { Text("Keep scanning") }
+            }
+        }
+    )
+}
+
+@Composable
+private fun QrResultSheet(payload: QrPayload, onDismiss: () -> Unit) {
     val context = LocalContext.current
-    val isLink = value.startsWith("http://", true) || value.startsWith("https://", true)
+    fun open(intent: Intent) {
+        runCatching { context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+            .onFailure { Toast.makeText(context, "No app can open this", Toast.LENGTH_SHORT).show() }
+    }
+    fun copy(text: String, label: String = "Copied") {
+        context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("QR", text))
+        Toast.makeText(context, label, Toast.LENGTH_SHORT).show()
+    }
+    val heading = when (payload.kind) {
+        QrKind.URL -> "Link"
+        QrKind.PHONE -> "Phone number"
+        QrKind.EMAIL -> "Email"
+        QrKind.SMS -> "Text message"
+        QrKind.WIFI -> "Wi-Fi network"
+        QrKind.GEO -> "Location"
+        QrKind.CONTACT -> "Contact"
+        QrKind.TEXT -> "Code found"
+    }
     UnidocBottomSheet(onDismissRequest = onDismiss) {
         Column(
             Modifier.padding(horizontal = Dimens.Gutter).padding(bottom = 40.dp),
@@ -170,27 +237,71 @@ private fun QrResultSheet(value: String, onDismiss: () -> Unit) {
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceM)) {
                 IconBadge(Icons.Rounded.QrCode2)
-                Text(if (isLink) "Link found" else "Code found", style = MaterialTheme.typography.headlineSmall)
+                Text(heading, style = MaterialTheme.typography.headlineSmall)
             }
-            SelectionContainer { Text(value, style = MaterialTheme.typography.bodyLarge) }
-            Row(horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceS)) {
-                UnidocChip("Copy", false, {
-                    context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("QR", value))
-                    Toast.makeText(context, "Copied", Toast.LENGTH_SHORT).show()
-                }, leadingIcon = Icons.Rounded.ContentCopy)
+            SelectionContainer {
+                Column(verticalArrangement = Arrangement.spacedBy(Dimens.SpaceXs)) {
+                    Text(payload.title, style = MaterialTheme.typography.bodyLarge)
+                    payload.detail?.let {
+                        Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    payload.secret?.takeIf { it.isNotEmpty() }?.let {
+                        Text(
+                            "Password: $it",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+            androidx.compose.foundation.layout.FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(Dimens.SpaceS),
+                verticalArrangement = Arrangement.spacedBy(Dimens.SpaceS)
+            ) {
+                if (payload.kind == QrKind.WIFI && !payload.secret.isNullOrEmpty()) {
+                    UnidocChip("Copy password", false, { copy(payload.secret, "Password copied") }, leadingIcon = Icons.Rounded.ContentCopy)
+                } else {
+                    UnidocChip("Copy", false, {
+                        copy(
+                            if (payload.kind == QrKind.TEXT ||
+                                payload.kind == QrKind.URL
+                            ) {
+                                payload.raw
+                            } else {
+                                payload.title
+                            }
+                        )
+                    }, leadingIcon = Icons.Rounded.ContentCopy)
+                }
                 UnidocChip("Share", false, {
-                    context.startActivity(
-                        Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, value), null)
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    open(
+                        Intent.createChooser(
+                            Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, payload.raw),
+                            null
+                        )
                     )
                 }, leadingIcon = Icons.Rounded.Share)
             }
-            if (isLink) {
-                GradientButton("Open link", {
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(value)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                }, icon = Icons.AutoMirrored.Rounded.OpenInNew, modifier = Modifier.fillMaxWidth())
+            val action: Pair<String, () -> Unit>? = when (payload.kind) {
+                QrKind.URL -> payload.actionUri?.let { u -> "Open link" to { open(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }
+                QrKind.PHONE -> payload.actionUri?.let { u -> "Call" to { open(Intent(Intent.ACTION_DIAL, Uri.parse(u))) } }
+                QrKind.EMAIL -> payload.actionUri?.let { u -> "Write email" to { open(Intent(Intent.ACTION_SENDTO, Uri.parse(u))) } }
+                QrKind.SMS -> payload.actionUri?.let { u -> "Send message" to { open(Intent(Intent.ACTION_SENDTO, Uri.parse(u))) } }
+                QrKind.GEO -> payload.actionUri?.let { u -> "Open map" to { open(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }
+                QrKind.WIFI -> "Open Wi-Fi settings" to { open(Intent(Settings.ACTION_WIFI_SETTINGS)) }
+                QrKind.CONTACT -> "Add contact" to {
+                    open(
+                        Intent(Intent.ACTION_INSERT, android.provider.ContactsContract.Contacts.CONTENT_URI).apply {
+                            putExtra(android.provider.ContactsContract.Intents.Insert.NAME, payload.title)
+                            payload.phone?.let { putExtra(android.provider.ContactsContract.Intents.Insert.PHONE, it) }
+                            payload.email?.let { putExtra(android.provider.ContactsContract.Intents.Insert.EMAIL, it) }
+                        }
+                    )
+                }
+                QrKind.TEXT -> null
+            }
+            action?.let { (label, run) ->
+                GradientButton(label, run, icon = Icons.AutoMirrored.Rounded.OpenInNew, modifier = Modifier.fillMaxWidth())
             }
         }
     }
@@ -198,7 +309,7 @@ private fun QrResultSheet(value: String, onDismiss: () -> Unit) {
 
 @Composable
 private fun PermissionScreen(permanentlyDenied: Boolean, onRequest: () -> Unit, onOpenSettings: () -> Unit, onClose: () -> Unit) {
-    Box(Modifier.fillMaxSize().background(Color(0xFF11140D)), contentAlignment = Alignment.Center) {
+    Box(Modifier.fillMaxSize().background(Color(0xFF080C16)), contentAlignment = Alignment.Center) {
         Column(Modifier.padding(Dimens.SpaceXxl), horizontalAlignment = Alignment.CenterHorizontally) {
             IconBadge(Icons.Rounded.CameraAlt, size = 72.dp, solid = true)
             Spacer(Modifier.height(Dimens.SpaceXl))
@@ -218,6 +329,21 @@ private fun PermissionScreen(permanentlyDenied: Boolean, onRequest: () -> Unit, 
             }
             TextButton(onClick = onClose, modifier = Modifier.padding(top = Dimens.SpaceS)) { Text("Not now") }
         }
+    }
+}
+
+/**
+ * The camera screen is laid out for portrait (3:4 viewfinder, controls below) and the capture
+ * orientation must not flip mid-scan: hold portrait while it is shown, then restore.
+ */
+@Composable
+private fun PortraitWhileScanning() {
+    val context = LocalContext.current
+    DisposableEffect(Unit) {
+        val activity = context.findActivity() ?: return@DisposableEffect onDispose { }
+        val before = activity.requestedOrientation
+        activity.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_USER_PORTRAIT
+        onDispose { activity.requestedOrientation = before }
     }
 }
 
